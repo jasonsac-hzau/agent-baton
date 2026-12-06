@@ -11,7 +11,11 @@ Baton 是一个**不接管执行、只同步项目事实**的外挂层：把在 
 | 需求与架构文档 | 完成，待评审 |
 | 会话产物可行性验证 | 完成，三工具均可直读 |
 | 可交互原型（mock 数据） | 完成，`prototype/index.html` |
-| 核心代码（core / cli / adapters） | **未开始** |
+| 数据层 / 领域层 / 5 个用例 | 完成，68 项测试 |
+| CLI（init / add / list / confirm / retract） | 完成，可实际使用 |
+| Adapter（采集、注入、信息流） | **未开始** |
+| Artifact 派生 | **未开始** |
+| 前端接真数据 | **未开始** |
 
 ## 文档入口
 
@@ -37,16 +41,25 @@ packages/      core / cli / server / adapters（待建）
 - Node.js **22.5.0+**（需内置 `node:sqlite` 与 `zlib.zstdDecompress`）
 - pnpm 9+
 
-## 快速开始（待实现）
+## 快速开始
 
 ```bash
-baton init                        # 在项目根创建 .baton/board.db
-baton capture --tool workbuddy    # 从会话产物采集候选事实
-baton list --status pending       # 查看待确认
-baton derive                      # 派生 artifact.yaml 与 BATON.md
-baton inject --tool dsh           # 注入到目标工具
-baton ui                          # 本地 Web 界面
+npm install            # 仅 typescript + @types/node
+npm run build
+npm run verify         # 类型 + 体量 + 68 项测试
+
+# 在任意项目目录
+node bin/baton.mjs init
+node bin/baton.mjs add "测试文件与源码同目录，不建 tests 目录"
+node bin/baton.mjs add "先浏览器后套壳" --kind 决策
+node bin/baton.mjs list
+node bin/baton.mjs list --status 有效 --json
+node bin/baton.mjs retract <id> --reason "已过时"
 ```
+
+`npm link` 后可直接用 `baton` 命令。
+
+未实现：`capture`（从会话采集）、`derive`（派生 Artifact）、`inject`（注入工具）、`ui`（图形界面）。
 
 ## 设计底线
 
