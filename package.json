@@ -1,0 +1,22 @@
+{
+  "name": "baton",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "跨 CLI 工具的项目事实同步层",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check": "node scripts/check-size.mjs",
+    "test": "npm run build && node --test \"dist/test/**/*.test.js\"",
+    "verify": "npm run typecheck && npm run check && npm test",
+    "clean": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\""
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^5.6.3"
+  }
+}
