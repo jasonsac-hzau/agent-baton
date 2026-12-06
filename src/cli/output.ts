@@ -1,4 +1,29 @@
+import type { EventKind, StreamEvent } from '../shared/event.js';
 import type { Fact, FactStatus } from '../shared/fact.js';
+
+const KIND_LABEL: Record<EventKind, string> = {
+  mod: '修改',
+  read: '读取',
+  dec: '决策',
+  cmd: '命令',
+  ask: '提问',
+  fact: '事实',
+};
+
+export function eventKindLabel(kind: EventKind): string {
+  return KIND_LABEL[kind];
+}
+
+/** 事件行：本地时间 类型 目标 摘要（repeat>1 时追加 ×N） */
+export function formatEventLine(event: StreamEvent, repeat = 1): string {
+  const at = new Date(event.ts);
+  const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  const head = `${time}  ${pad(KIND_LABEL[event.kind], 4)}`;
+  const suffix = repeat > 1 ? `  ×${repeat}` : '';
+  if (event.summary.length === 0) return `${head}  ${event.target}${suffix}`.trimEnd();
+  return `${head}  ${pad(event.target, 32)}  ${event.summary}${suffix}`.trimEnd();
+}
+
 
 const STATUS_LABEL: Record<FactStatus, string> = {
   pending: '待确认',

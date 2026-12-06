@@ -4,6 +4,7 @@ import { runConfirm } from './commands/confirm.js';
 import { runInit } from './commands/init.js';
 import { runList } from './commands/list.js';
 import { runRetract } from './commands/retract.js';
+import { runStream } from './commands/stream.js';
 
 const USAGE = `baton — 跨 CLI 工具的项目事实同步层
 
@@ -13,6 +14,7 @@ const USAGE = `baton — 跨 CLI 工具的项目事实同步层
   baton list [选项]                      列出事实
   baton confirm <id>                    确认候选事实
   baton retract <id> [--reason "<原因>"] 撤销事实
+  baton stream [--stats] [--limit 50]    查看工具会话的信息流
 
 add 选项：
   --kind   约束|决策|接口|结构|陷阱      默认 约束
@@ -33,7 +35,7 @@ list 选项：
   -h, --help                            显示本帮助
 `;
 
-function main(argv: readonly string[]): number {
+async function main(argv: readonly string[]): Promise<number> {
   const [command, ...rest] = argv;
 
   if (
@@ -58,10 +60,12 @@ function main(argv: readonly string[]): number {
       return runConfirm(rest, cwd);
     case 'retract':
       return runRetract(rest, cwd);
+    case 'stream':
+      return runStream(rest, cwd);
     default:
       process.stderr.write(`未知命令：${command}\n\n${USAGE}`);
       return 2;
   }
 }
 
-process.exitCode = main(process.argv.slice(2));
+process.exitCode = await main(process.argv.slice(2));
