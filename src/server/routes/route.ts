@@ -9,7 +9,7 @@ export interface RouteDeps {
   readonly sendJson: SendJson;
 }
 
-const AGENTS = ['workbuddy', 'dsh'] as const;
+const AGENTS = ['workbuddy', 'dsh', 'datalens'] as const;
 
 /** 汇总某个工具的历史表现；不可用时不抛错，由调用方决定跳过或报错 */
 async function collectStats(

@@ -389,3 +389,33 @@
 **理由**：派发每次固定 6.1k input tokens 且会话与桌面端不共享，现阶段产品主路径是「看 + 插话」，不是「派活」。把它留在默认路径上会误导用户，也会把免费额度烧在验证上。
 
 **恢复条件**：当「派发结果入面板」与「任务台账」补齐、且额度方案确定后，设 `BATON_ENABLE_DISPATCH=1` 即恢复，无需改代码。
+
+## ADR-021 接入 CaDt-DataLens：消息式日志，比前两者都简单
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-08 |
+| 关联 | `../10-architecture/ARCHITECTURE.md` §4 |
+
+**背景**：用户日常还使用 CaDt-DataLens（Wails + Go 的本地 AI Agent 宿主）。需要把它纳入面板，而不是只支持 WorkBuddy 与 dsh。
+
+**源码事实（`internal/sessionstore` + `internal/appdata`）**：
+
+| 项 | 值 |
+| --- | --- |
+| 数据根 | `%APPDATA%\CandySweet\CaDt-DataLens` |
+| 会话目录 | `ai-sessions\<ws8>\session-xxxx\`，桶内 `ws.json` 记录 `{"workspace":"C:/..."}` |
+| 正文 | `session.v1.jsonl`，追加式；`meta.json` 存标题与工作区 |
+| 记录类型 | `header`（首行）、`msg`（`m.role` ∈ user / assistant / tool）、`truncate`（压缩标记）；新版还有 `turn` / `tool` / `approval` / `meta` |
+
+**决策**：
+
+1. 定位**按 `ws.json` 的工作区路径精确匹配**，不做「最近一条」回退——串项目的日志比没有日志更糟。匹配失败时把已存在会话的工作区列进错误信息，便于用户改正。
+2. 记录映射：`user → ask`、`assistant → reply`（带全文）、`tool → cmd/mod/read`（按工具名）。`header/truncate/turn/tool/approval/meta` 一律按结构丢弃——正文已经包含在 `msg` 里，重复映射会造成双计数。
+3. `truncate` 只影响模型上下文重建，不影响只读展示；忽略的代价是可能看到已被压缩的历史消息。
+4. 增量读取按字节游标，与 WorkBuddy 一致；实测 5.5MB 会话冷读 **57ms**、二次 **1ms**。
+
+**后果**：正面——第三个工具接入，`/route` 的候选从 2 个变 3 个。负面——DataLens 的 `usage` 与 `reasoning` 暂未入库；工具参数在部分记录里缺失，命令目标只能从 `arguments.command` 取。
+
+**替代方案**：解析 `ai-groups` 群聊编排（暂不做，单会话已足够验证面板）。

@@ -215,7 +215,16 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         detailTurnId: url.searchParams.get('detail') ?? undefined,
       });
       if (!result.ok) {
-        sendError(res, 422, result.error.code, result.error.message);
+        // detail 里可能带 availableWorkspaces，拼进 message 便于直接改 agent 或换项目
+        const detail = result.error.detail as { availableWorkspaces?: Array<{ workspace: string }> } | undefined;
+        const hint = detail?.availableWorkspaces
+          ?.slice(0, 3)
+          .map((item) => item.workspace)
+          .join('、');
+        const message = hint !== undefined && hint.length > 0
+          ? `${result.error.message}（已有会话的工作区：${hint}）`
+          : result.error.message;
+        sendError(res, 422, result.error.code, message, result.error.detail);
         return;
       }
       sendJson(res, 200, result.data);

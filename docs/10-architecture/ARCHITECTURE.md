@@ -64,11 +64,13 @@
 按项目根路径编码出工具目录（`../90-research/SESSION-ARTIFACTS.md` §5 已验证）：
 
 ```
-WorkBuddy  ~/.workbuddy/projects/<enc>/*.jsonl           未压缩，按字节偏移 tail
-dsh        ~/.dsh/sessions/<enc>/<session>/v4.jsonl.zstd  zstd，按 seq 增量
+WorkBuddy  ~/.workbuddy/projects/<enc>/*.jsonl                   未压缩，按字节偏移 tail
+dsh        ~/.dsh/sessions/<enc>/<session>/session.v4.jsonl.zstd 多帧 zstd，按帧增量
+DataLens   %APPDATA%/CandySweet/CaDt-DataLens/ai-sessions/<ws8>/<session>/session.v1.jsonl
+                                                                 未压缩，按工作区精确匹配
 ```
 
-取 `mtime` 最新的文件为「当前会话」。
+取 `mtime` 最新的文件为「当前会话」。**DataLens 不做「最近一条」回退**：串项目的日志比没有日志更糟，匹配失败时把已存在会话的工作区列进错误信息。
 
 ### 4.2 增量读取
 
