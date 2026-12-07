@@ -3,6 +3,13 @@ import { createInterface, type Interface } from 'node:readline';
 import type { ErrorCode } from '../shared/codes.js';
 import type { Failure } from '../domain/result.js';
 
+export interface AdapterCapabilities {
+  /** 能否由程序直接写入输入框并提交 */
+  readonly write: boolean;
+  /** 能否把文本交给系统剪贴板（写入不可用时的降级路径） */
+  readonly clipboard: boolean;
+}
+
 export interface PluginResult {
   readonly ok: boolean;
   readonly result?: unknown;
@@ -36,6 +43,7 @@ export class UiaAdapter {
   private readonly pending = new Map<string, Pending>();
   private seq = 0;
   private starting: Promise<void> | null = null;
+  private caps: AdapterCapabilities = { write: false, clipboard: true };
 
   constructor(
     private readonly pythonPath: string,
@@ -114,11 +122,19 @@ export class UiaAdapter {
     await this.starting;
 
     const probe = await this.call('probe', {}, PROBE_TIMEOUT_MS);
-    const protocol = (probe as { protocol?: number }).protocol;
-    if (protocol !== 1) {
+    const info = probe as {
+      protocol?: number;
+      available?: boolean;
+      capabilities?: { write?: boolean; clipboard?: boolean };
+    };
+    if (info.protocol !== 1) {
       await this.close();
-      throw new Error(`适配器协议版本不匹配：${String(protocol)}`);
+      throw new Error(`适配器协议版本不匹配：${String(info.protocol)}`);
     }
+    this.caps = {
+      write: info.available === true && info.capabilities?.write === true,
+      clipboard: info.capabilities?.clipboard !== false,
+    };
   }
 
   call(method: string, params: unknown, timeoutMs = CALL_TIMEOUT_MS): Promise<unknown> {
@@ -142,6 +158,11 @@ export class UiaAdapter {
       this.pending.set(id, { resolve, reject, timer });
       proc.stdin?.write(payload);
     });
+  }
+
+  /** 能力在 probe 后确定，未就绪时按「不可写」处理，避免误伤目标编辑器 */
+  capabilities(): AdapterCapabilities {
+    return this.caps;
   }
 
   async write(text: string, submit: boolean): Promise<{ submitted: boolean; chars: number }> {

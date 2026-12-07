@@ -285,3 +285,6 @@ body {
 }
 
 .send:disabled { opacity: 0.5; cursor: default; }
+
+/* 降级提示（非错误）：与 error 区分开，避免把正常降级显示成故障 */
+#meta.notice { color: var(--green, #4ec9a0); }

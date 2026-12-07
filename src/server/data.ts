@@ -1,4 +1,6 @@
-import { watchWorkBuddy } from '../adapters/workbuddy/adapter.js';
+import { findLatestSession } from '../adapters/workbuddy/locator.js';
+import { finalizeEvents } from '../adapters/workbuddy/parser.js';
+import { readSessionIncremental } from './session-cache.js';
 import { aggregateTurns, recentTurns, type Turn } from '../domain/turns.js';
 import { fail, ok, type Result } from '../domain/result.js';
 import { ERROR_CODES } from '../shared/codes.js';
@@ -33,12 +35,20 @@ export async function collectTurns(
     );
   }
 
-  const watch = await watchWorkBuddy(rootPath, { limit: 4000 });
-  if (watch === null) {
+  const latest = findLatestSession(rootPath);
+  if (latest === null) {
     return fail(ERROR_CODES.STREAM_UNREADABLE, '未找到该项目在该工具的会话文件', { rootPath });
   }
 
-  const all = aggregateTurns(watch.events);
+  // 增量读取：未变化时零解析成本，新增行只解析新增部分
+  const { state } = await readSessionIncremental(latest.path, {
+    rootPath,
+    agent: 'workbuddy',
+    session: latest.sessionId,
+  });
+  const events = finalizeEvents(state);
+
+  const all = aggregateTurns(events);
   const turns = recentTurns(all, options.limit);
   const withContent = turns.map((turn) =>
     turn.id === options.detailTurnId
@@ -55,8 +65,8 @@ export async function collectTurns(
 
   return ok({
     agent: options.agent,
-    session: watch.events[0]?.session ?? '',
-    sessionPath: watch.sessionPath,
+    session: latest.sessionId,
+    sessionPath: latest.path,
     turns: withContent,
     total: all.length,
     updatedAt: new Date().toISOString(),

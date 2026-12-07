@@ -139,9 +139,15 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         sendError(res, 400, 'BATON_E_USAGE', 'text 不能为空');
         return;
       }
+      if (!options.adapter.capabilities().write) {
+        // 目标应用忽略合成输入，强行写入会破坏其编辑器状态（见 ADR-016）。
+        // 降级为剪贴板：由前端复制，用户粘贴一次即可。
+        sendJson(res, 200, { ok: true, mode: 'clipboard', chars: textLen });
+        return;
+      }
       try {
         const out = await options.adapter.write(parsed.text as string, parsed.submit !== false);
-        sendJson(res, 200, { ok: true, submitted: out.submitted, chars: out.chars });
+        sendJson(res, 200, { ok: true, mode: 'inject', submitted: out.submitted, chars: out.chars });
       } catch (error) {
         const failure = error as { code?: string; message?: string; detail?: unknown };
         const code = failure.code ?? 'BATON_E_ADAPTER_UNAVAILABLE';

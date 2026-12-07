@@ -13,7 +13,7 @@ import time
 import uiautomation as auto
 
 PROTOCOL = 1
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 APP_EXE = "WorkBuddy-app.exe"
 WINDOW_HINT = "WorkBuddy"
 
@@ -218,7 +218,7 @@ def handle_probe(_params):
                 "available": False,
                 "protocol": PROTOCOL,
                 "version": VERSION,
-                "capabilities": {"write": False, "focus": False},
+                "capabilities": {"write": False, "focus": False, "clipboard": True},
                 "reason": "未找到 WorkBuddy 窗口",
                 "detail": detail,
             }
@@ -229,7 +229,7 @@ def handle_probe(_params):
                 "available": False,
                 "protocol": PROTOCOL,
                 "version": VERSION,
-                "capabilities": {"write": False, "focus": True},
+                "capabilities": {"write": False, "focus": True, "clipboard": True},
                 "targetWindow": win.Name,
                 "reason": "未找到对话输入框",
                 "detail": detail,
@@ -241,7 +241,7 @@ def handle_probe(_params):
             "available": True,
             "protocol": PROTOCOL,
             "version": VERSION,
-            "capabilities": {"write": True, "focus": True},
+            "capabilities": {"write": False, "focus": True, "clipboard": True},
             "targetWindow": win.Name,
             "composer": {
                 "left": rect.left,
@@ -255,30 +255,21 @@ def handle_probe(_params):
 
 
 def handle_write(params):
+    """WorkBuddy 不支持程序写入。
+
+    实测（2026-12-07）：SendInput / PostMessage / WM_PASTE 三种合成输入全部被
+    该应用丢弃（同一进程对 Edge 地址栏注入正常，故非环境问题）；UIA
+    ValuePattern.SetValue 能改无障碍值，但编辑器的内部模型不变——写入后用户
+    无法删除文字，回车也不提交。因此这里直接拒绝，由上层降级为剪贴板。
+    """
     text = params.get("text", "")
-    submit = bool(params.get("submit", False))
     if not text:
         return err("ADAPTER_BAD_REQUEST", "text 不能为空")
-
-    win, edit, detail = resolve_target()
-    if win is None:
-        return err("ADAPTER_UNAVAILABLE", "WorkBuddy 未运行", detail)
-    if edit is None:
-        return err("ADAPTER_TARGET_NOT_FOUND", "未找到对话输入框", detail)
-
-    try:
-        value_pattern = edit.GetValuePattern()
-        value_pattern.SetValue(text)
-    except Exception as exc:
-        return err("ADAPTER_WRITE_FAILED", "写入失败", {"reason": str(exc)})
-
-    if not submit:
-        return ok({"submitted": False, "chars": len(text)})
-
-    submitted, reason = submit_message(win, edit, value_pattern, text)
-    if submitted:
-        return ok({"submitted": True, "chars": len(text)})
-    return err("ADAPTER_WRITE_FAILED", reason or "提交失败")
+    return err(
+        "ADAPTER_WRITE_UNSUPPORTED",
+        "该目标忽略合成输入，程序写入会破坏编辑器状态，已改为剪贴板方式",
+        {"text": text, "chars": len(text)},
+    )
 
 
 def main():

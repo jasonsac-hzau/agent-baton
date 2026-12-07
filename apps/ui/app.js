@@ -14,6 +14,7 @@ const state = {
   selected: null,
   detailId: null,
   error: '',
+  notice: '',
   updatedAt: '',
   sending: false,
 };
@@ -141,10 +142,48 @@ function renderDetail() {
     </div>`;
 }
 
+/** 复制到剪贴板。本地控制台是 127.0.0.1，属安全上下文，clipboard API 可用；仍留兜底 */
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function setNotice(text, ms = 6000) {
+  state.notice = text;
+  render();
+  if (ms > 0) {
+    setTimeout(() => {
+      if (state.notice === text) {
+        state.notice = '';
+        render();
+      }
+    }, ms);
+  }
+}
+
 function render() {
   el.meta.textContent = state.error
     ? '出错了'
-    : `${state.total} 轮 · 更新于 ${fmtTime(state.updatedAt || new Date().toISOString())}`;
+    : state.notice
+      ? state.notice
+      : `${state.total} 轮 · 更新于 ${fmtTime(state.updatedAt || new Date().toISOString())}`;
+  el.meta.classList.toggle('notice', state.notice.length > 0 && state.error.length === 0);
   if (state.error) {
     el.detail.innerHTML = `<div class="error">${esc(state.error)}</div>`;
     el.list.innerHTML = '';
@@ -191,6 +230,14 @@ async function sendMessage() {
     state.error = '';
     el.msg.value = '';
     el.msg.style.height = 'auto';
+    if (data.mode === 'clipboard') {
+      const copied = await copyText(text);
+      setNotice(
+        copied
+          ? '已复制到剪贴板 · 切到 WorkBuddy 按 Ctrl+V 发送'
+          : '该目标不支持程序写入，请手动复制后粘贴',
+      );
+    }
     void load();
   } catch (err) {
     state.error = `发送失败：${err instanceof Error ? err.message : '未知错误'}`;

@@ -64,6 +64,8 @@
 
 ## 2 端点清单
 
+> **状态说明（2026-12-07）**：下表是**设计稿**，其中事实层（facts / projects / stats / promote / SSE）在当前定位下尚未实现。**已实现并可用的是 `/health`、`/turns`、`/send` 三个**，见 §2.9。按 `docs/README.md §6` 的一致性要求，实现与设计稿的差异应尽快收敛，二选一：补代码或删设计稿。
+
 13 个端点，全部在 `/api/v1` 下。
 
 | 方法 | 路径 | 用途 |
@@ -185,6 +187,31 @@ data: {"id":"01JC...","status":"active","updatedAt":"..."}
 ```
 
 断线由客户端重连，重连后调用列表接口做一次全量对齐，不做事件补发。心跳每 15 秒发送注释行 `: ping`。
+
+### 2.9 已实现端点（P1/P2）
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/health` | 否 | `{ ok, version }` |
+| GET | `/turns?agent=&limit=&detail=` | 是 | 按轮返回会话内容；`detail` 指定的轮带 `reply` 全文 |
+| POST | `/send` | 是 | 把文本送到目标工具，**按适配器能力降级** |
+
+`/send` 请求体与响应：
+
+```jsonc
+// 请求
+{ "agent": "workbuddy", "text": "把 WAL 那段补完", "submit": true }
+
+// 响应（目标不支持程序写入，当前 WorkBuddy 走这条）
+{ "ok": true, "mode": "clipboard", "chars": 12 }
+
+// 响应（目标可写时）
+{ "ok": true, "mode": "inject", "submitted": true, "chars": 12 }
+```
+
+**`mode` 是契约的一部分**：客户端必须按 `mode` 决定后续动作——`clipboard` 时自行复制并提示用户粘贴，`inject` 时视为已送达。**不得把 `clipboard` 当成成功送达**。
+
+`/turns` 的性能要求：会话文件可达 10MB 以上，服务端必须增量解析（见 `../10-architecture/ARCHITECTURE.md` §6.1），暖态响应应在 10ms 内。
 
 ## 3 CLI 契约
 

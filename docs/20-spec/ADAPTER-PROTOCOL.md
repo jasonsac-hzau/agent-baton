@@ -111,6 +111,8 @@ Electron 应用的控件树有三类坑，插件必须按顺序处理：
 { "id": "r-1", "ok": true, "result": { "submitted": true, "chars": 11 } }
 ```
 
+**先看能力**：`probe` 声明 `capabilities.write=false` 时，主进程**不得调用** `write`，直接走剪贴板降级。能力必须如实——声明可写却破坏目标编辑器状态，比声明不可写严重得多（ADR-016）。
+
 约束：
 
 1. `text` 最大 32 KB，超限返回 `ADAPTER_WRITE_FAILED`。
@@ -158,6 +160,7 @@ Electron 应用的控件树有三类坑，插件必须按顺序处理：
 | `ADAPTER_UNAVAILABLE` | 目标应用未运行 | `BATON_E_ADAPTER_UNAVAILABLE` |
 | `ADAPTER_TARGET_NOT_FOUND` | 找不到输入控件 | `BATON_E_ADAPTER_TARGET`（附 detail） |
 | `ADAPTER_WRITE_FAILED` | 写入或提交失败 | `BATON_E_ADAPTER_WRITE`（附 detail） |
+| `ADAPTER_WRITE_UNSUPPORTED` | 目标忽略合成输入，不支持程序写入 | `BATON_E_ADAPTER_WRITE`；主进程据此降级剪贴板 |
 | `ADAPTER_TIMEOUT` | 操作超时 | `BATON_E_ADAPTER_UNAVAILABLE` |
 | `ADAPTER_PROTOCOL` | 协议版本不匹配 | `BATON_E_ADAPTER_PROTOCOL` |
 | `ADAPTER_BAD_REQUEST` | 参数不合法 | `BATON_E_USAGE` |
