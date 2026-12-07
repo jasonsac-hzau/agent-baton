@@ -15,7 +15,9 @@
 | Node.js | **22.5.0 及以上**（推荐 22 LTS 最新） | `zlib.zstdDecompress` 解析 dsh 会话；`node:sqlite` 免原生依赖 |
 | 包管理 | npm 10+ | 不额外安装 pnpm；M0–M1 用单包分层，不需要 workspace |
 | 模块格式 | ESM（`"type": "module"`） | 与 Node 生态一致，避免 CJS/ESM 双份 |
-| TypeScript | 5.6+，`strict: true` | 见 §4 |
+| TypeScript | 5.6+，`strict: true` | 见 §4，承担全部业务逻辑 |
+| Go | 1.22+ | **仅**用于 Windows 原生能力（UIA/窗口/剪贴板），编译单文件插件，见 §3.2 |
+| Rust | 1.77+（Tauri 2 要求） | 仅用于桌面壳：窗口、托盘、快捷键、sidecar 生命周期 |
 
 已验证（本机 Node v22.23.4）：`node:sqlite` 的 `DatabaseSync` 与 `zlib.zstdDecompress` 均为 function 类型。`node:sqlite` 会输出 `ExperimentalWarning`，属预期行为，见 ADR-008。
 
@@ -47,7 +49,9 @@ core、server、cli、adapters 四个包**不引入任何第三方运行时依�
 
 ## 3 代码结构
 
-M0–M1 用**单包分层**，不拆 workspace。理由：七个包在 MVP 阶段只会增加构建配置与软链接成本，不产生隔离收益——它们本来一起改、一起发。等接口稳定、需要独立发布时再拆（预计 M1.5 之后）。
+三进程架构（见 `../01-plan/PROJECT-PLAN.md` §4）：Tauri 壳（Rust）+ Node 主进程（TS）+ 适配器插件（Go/任意语言）。
+
+沿用**单包分层**，不拆 npm workspace：Node 侧所有代码在一个包里按目录分层，插件作为独立可执行文件单独编译。
 
 ```
 agent-baton/
@@ -61,8 +65,12 @@ agent-baton/
 │   ├── adapters/        # 三个工具的注入、采集、会话解析（待补）
 │   └── cli/             # 命令行入口与子命令（待补）
 ├── test/                # 与被测文件同名的 .test.ts
-├── scripts/             # 体量检查、脱敏、发布辅助
-├── apps/ui/             # 前端（待建，Vite + React）
+├── apps/
+│   ├── ui/              # 前端：原生 HTML/CSS/JS，无构建步骤
+│   └── desktop/         # Tauri 2 壳（Rust），打包 sidecar 与插件
+├── plugins/
+│   └── workbuddy-uia/   # Go 适配器，编译为 workbuddy-uia.exe
+├── scripts/             # 体量检查、插件编译、发布辅助
 ├── prototype/           # 已完成的静态原型，作为视觉基准
 ├── dist/                # 编译产物，不提交
 └── docs/
@@ -123,17 +131,22 @@ interface DbDriver {
 
 目的：`node:sqlite` 是实验特性，API 若变更，只改这一个文件就能切到 better-sqlite3。CI 加一条检查：`grep -r "DatabaseSync" packages/ | grep -v driver.ts` 必须为空。
 
-## 6 前端依赖白名单
+## 6 前端：原生，零构建
 
-| 依赖 | 用途 | 体积 |
-| --- | --- | --- |
-| react / react-dom | UI 框架 | ~140KB gzip |
-| vite | 构建与开发服务器 | dev only |
-| typescript | 类型 | dev only |
+**不用框架、不用打包器。** 浏览器直接加载 ES modules，`apps/ui` 下的源码即产物。
 
-**不引入**：UI 组件库、CSS 框架、状态管理库、路由库、请求库（用 `fetch`）、日期库（用 `Intl`）。
+| 项 | 做法 |
+| --- | --- |
+| 渲染 | 原生 DOM + 模板字符串，`innerHTML` 仅用于受控静态片段 |
+| 状态 | 一个 30 行的 store（发布订阅），不引入状态库 |
+| 请求 | `fetch` + `EventSource`（SSE） |
+| 样式 | 手写 CSS 变量，token 见 `../50-design/FRONTEND.md` §4 |
+| 路由 | 无，单页多面板 |
+| 类型 | `.js` + JSDoc，`tsc --checkJs` 做检查（可选） |
 
-理由：界面是密度型工具界面，不是内容站，组件库的默认样式与 JetBrains 风格冲突，改造成本高于手写。视觉 token 见 `../50-design/FRONTEND.md` §4。
+理由：界面是密集列表 + 详情 + 输入框，组件化收益低；原型已验证 **720 行**可覆盖完整交互。引入 React 会多 140KB 与一条构建链，换不到对等收益。
+
+**禁止**：UI 组件库、CSS 框架、状态管理库、日期库（用 `Intl`）。
 
 ## 7 测试策略
 
@@ -162,11 +175,13 @@ biome 规则集：推荐集 + 禁用 `any`、禁用 `console.log`（用 logger�
 
 | 阶段 | 产物 | 方式 |
 | --- | --- | --- |
-| 开发 | 直接跑 TS | `tsx`（dev only）或 `node --experimental-strip-types` |
-| M0–M1 | ESM 输出 | `tsc` 编译到 `dist/`，`node dist/cli/index.js` |
-| 分发（CLI） | 单文件可执行 | esbuild bundle 后 `node --experimental-sea-config`，或 bun compile |
-| 分发（桌面） | 三平台安装包 | Tauri 打包 sidecar（`baton serve` 的单文件版） |
-| 前端 | 静态资源 | `vite build` → `apps/ui/dist`，由 server 托管 |
+| 开发 | 直接跑 TS | `tsx`（dev only） |
+| Node 侧 | ESM 输出 | `tsc` → `dist/` |
+| Go 插件 | 单文件 exe | `go build -o bin/workbuddy-uia.exe`，无 CGO 依赖除外（UIA 需 CGO on Windows） |
+| 前端 | 源码即产物 | `apps/ui` 由 server 直接托管，不构建 |
+| 桌面 | 三平台安装包 | `tauri build`，把 Node 单文件 sidecar 与插件打进 resources |
+
+**发布顺序**：先出 Node + 前端（浏览器可跑），再套 Tauri。壳是最后一步，不阻塞功能验证。
 
 构建产物不得提交仓库。`dist/`、`apps/ui/dist`、`target/` 全部 gitignore。
 

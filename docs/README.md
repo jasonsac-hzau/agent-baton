@@ -8,24 +8,28 @@ Baton 是一个不接管执行、只同步项目事实的外挂层，让开发�
 
 | 路径                                 | 内容                             | 状态       |
 | ---------------------------------- | ------------------------------ | -------- |
-| `00-charter/PRD.md`                | 项目需求文档：背景、定位、场景、功能需求、非功能需求、里程碑 | 评审稿 V0.1 |
-| `10-architecture/ARCHITECTURE.md`  | 分层、模块边界、关键流程、进程模型、错误与并发策略      | 待评审      |
+| **`01-plan/PROJECT-PLAN.md`**      | **项目定义、已定决策、语言分工、实施计划、风险**     | **生效·唯一计划来源** |
+| `00-charter/PRD.md`                | 初版需求文档（只读事实同步层定位）              | **已作废**，仅历史参考 |
+| `10-architecture/ARCHITECTURE.md`  | 分层、模块边界、关键流程、进程模型、错误与并发策略      | 待重写为三进程架构 |
 | `10-architecture/DATA-MODEL.md`    | SQLite 表结构、状态机、索引、迁移策略         | 待评审      |
-| `10-architecture/TECH-STACK.md`    | 运行时、依赖清单、目录结构、构建与测试工具          | 待评审      |
+| `10-architecture/TECH-STACK.md`    | 运行时、语言分工、目录结构、构建与测试工具          | 生效       |
 | `20-spec/API.md`                   | HTTP 接口契约、错误码、Adapter 接口定义     | 待评审      |
 | `20-spec/EVENT-MODEL.md`           | 统一事件模型、三工具字段映射、摘要规则            | 待评审      |
+| `20-spec/ADAPTER-PROTOCOL.md`      | 插件协议：stdio JSON Lines、方法集、生命周期、错误码 | 生效       |
 | `30-engineering/CONVENTIONS.md`    | 命名、代码、提交、评审、测试、依赖、发布规范         | 生效       |
 | `40-decisions/DECISIONS.md`        | 架构决策记录（ADR），含已否决方案             | 持续追加     |
-| `50-design/FRONTEND.md`            | 桌面端形态、视觉 token、交互与快捷键          | 评审稿 V0.1 |
-| `90-research/SESSION-ARTIFACTS.md` | 三工具会话产物实测报告                    | 已实测      |
+| `50-design/FRONTEND.md`            | 桌面端形态、视觉 token、交互与快捷键          | 视觉部分有效，交互待调 |
+| `90-research/SESSION-ARTIFACTS.md` | 三工具会话产物实测报告                    | **继续有效**，读取层依据 |
 
 ## 2 阅读顺序
 
-**新人上手**：本文件 → PRD §3（定位与边界）→ ARCHITECTURE §2（分层）→ CONVENTIONS
+**新人上手**：本文件 → `01-plan/PROJECT-PLAN.md`（定位、决策、语言分工）→ `TECH-STACK.md` §3（骨架）→ `CONVENTIONS.md`
 
-**动手写代码前**：ARCHITECTURE → DATA-MODEL → 对应的 API / EVENT-MODEL → DECISIONS
+**动手写代码前**：PROJECT-PLAN → `20-spec/ADAPTER-PROTOCOL.md` → 对应的 API / EVENT-MODEL → DECISIONS
 
-**评审立项**：PRD → FRONTEND → 90-research（验证依据）
+**评审立项**：PROJECT-PLAN → FRONTEND（视觉）→ 90-research（读取层依据）
+
+> 注意：`00-charter/PRD.md` 已作废，只保留历史价值。定位相关问题一律以 PROJECT-PLAN 为准。
 
 ## 3 全局约定
 
