@@ -15,10 +15,13 @@ const state = {
   detailId: null,
   error: '',
   updatedAt: '',
+  sending: false,
 };
 
 const el = {
   agent: document.getElementById('agent'),
+  msg: document.getElementById('msg'),
+  send: document.getElementById('send'),
   meta: document.getElementById('meta'),
   refresh: document.getElementById('refresh'),
   list: document.getElementById('list'),
@@ -159,6 +162,55 @@ el.list.addEventListener('click', (event) => {
   renderList();
   renderDetail();
   void load();
+});
+
+async function sendMessage() {
+  const text = el.msg.value.trim();
+  if (text.length === 0 || state.sending) return;
+  state.sending = true;
+  el.send.disabled = true;
+  el.send.textContent = '发送中';
+  try {
+    const res = await fetch('/api/v1/send', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken()}`,
+      },
+      body: JSON.stringify({ agent: state.agent, text, submit: true }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      state.error = data?.error?.message || `发送失败（${res.status}）`;
+      render();
+      return;
+    }
+    state.error = '';
+    el.msg.value = '';
+    el.msg.style.height = 'auto';
+    void load();
+  } catch (err) {
+    state.error = `发送失败：${err instanceof Error ? err.message : '未知错误'}`;
+    render();
+  } finally {
+    state.sending = false;
+    el.send.disabled = false;
+    el.send.textContent = '发送';
+  }
+}
+
+el.send.addEventListener('click', () => { void sendMessage(); });
+
+el.msg.addEventListener('input', () => {
+  el.msg.style.height = 'auto';
+  el.msg.style.height = `${Math.min(el.msg.scrollHeight, 120)}px`;
+});
+
+el.msg.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    void sendMessage();
+  }
 });
 
 el.refresh.addEventListener('click', () => { void load(); });

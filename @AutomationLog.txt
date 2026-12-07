@@ -1,0 +1,2 @@
+2026-12-07 14:11:29.023 <stdin>[19] <module> -> Can not move cursor. EditControl's BoundingRectangle is (0,0,0,0)[0x0]. SearchProperties: {ControlType: EditControl}
+2026-12-07 14:11:30.621 <stdin>[36] <module> -> Can not move cursor. EditControl's BoundingRectangle is (0,0,0,0)[0x0]. SearchProperties: {ControlType: EditControl}

@@ -3,11 +3,13 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { createToken, isAuthorized, isHostAllowed } from './auth.js';
 import { collectTurns } from './data.js';
+import type { UiaAdapter } from './plugin.js';
 
 export interface ServerOptions {
   readonly port: number;
   readonly projectRoot: string;
   readonly uiDir: string;
+  readonly adapter: UiaAdapter;
   readonly token?: string | undefined;
 }
 
@@ -27,6 +29,20 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
 };
+
+const MAX_BODY_BYTES = 64 * 1024;
+
+async function readBody(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = chunk as Buffer;
+    size += buf.length;
+    if (size > MAX_BODY_BYTES) throw new Error('请求体超过 64KB');
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
@@ -101,6 +117,34 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       return;
     }
 
+    if (url.pathname === '/api/v1/send' && req.method === 'POST') {
+      let parsed: { agent?: string; text?: string; submit?: boolean };
+      try {
+        parsed = JSON.parse(await readBody(req)) as typeof parsed;
+      } catch {
+        sendError(res, 400, 'BATON_E_USAGE', '请求体不是合法 JSON');
+        return;
+      }
+      const textLen = typeof parsed.text === 'string' ? parsed.text.length : 0;
+      if (textLen === 0) {
+        sendError(res, 400, 'BATON_E_USAGE', 'text 不能为空');
+        return;
+      }
+      try {
+        const out = await options.adapter.write(parsed.text as string, parsed.submit !== false);
+        sendJson(res, 200, { ok: true, submitted: out.submitted, chars: out.chars });
+      } catch (error) {
+        const failure = error as { code?: string; message?: string; detail?: unknown };
+        sendError(
+          res,
+          503,
+          failure.code ?? 'BATON_E_ADAPTER_UNAVAILABLE',
+          failure.message ?? '适配器调用失败',
+        );
+      }
+      return;
+    }
+
     if (url.pathname === '/api/v1/turns') {
       const result = await collectTurns(options.projectRoot, {
         agent: url.searchParams.get('agent') ?? 'workbuddy',
@@ -131,9 +175,11 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     port: actualPort,
     token,
     url: `http://127.0.0.1:${actualPort}/?token=${token}`,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: async () => {
+      await options.adapter.close();
+      await new Promise<void>((resolve) => {
         server.close(() => resolve());
-      }),
+      });
+    },
   };
 }

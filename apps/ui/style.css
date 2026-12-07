@@ -244,3 +244,44 @@ body {
   color: var(--red);
   font-size: 12px;
 }
+
+.composer {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  flex: none;
+  padding: 10px 14px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+
+.composer textarea {
+  flex: 1;
+  min-height: 34px;
+  max-height: 120px;
+  padding: 8px 10px;
+  resize: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 12.5px/1.5 inherit;
+  outline: none;
+}
+
+.composer textarea:focus { border-color: var(--blue); }
+.composer textarea::placeholder { color: var(--muted); }
+
+.send {
+  flex: none;
+  height: 34px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 6px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.send:disabled { opacity: 0.5; cursor: default; }

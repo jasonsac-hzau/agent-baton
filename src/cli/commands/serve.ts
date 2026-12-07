@@ -1,6 +1,7 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../../server/index.js';
+import { UiaAdapter } from '../../server/plugin.js';
 import { asBoolean, asString, parseCommandArgs } from '../args.js';
 import { reportFailure, usageFailure } from '../errors.js';
 import { printLine } from '../output.js';
@@ -9,9 +10,14 @@ import { findProjectRoot } from '../io.js';
 const SERVE_USAGE = '用法：baton serve [--port 7788] [--json]';
 
 /** 从 dist/src/cli/commands 反推仓库根，再定位 apps/ui */
-function resolveUiDir(): string {
+function resolveRepoPath(...segments: string[]): string {
   const here = dirname(fileURLToPath(import.meta.url));
-  return join(here, '..', '..', '..', '..', 'apps', 'ui');
+  return join(here, '..', '..', '..', '..', ...segments);
+}
+
+/** 适配器走系统 Python，可用 BATON_PYTHON 覆盖 */
+function resolvePython(): string {
+  return process.env.BATON_PYTHON ?? 'python';
 }
 
 export async function runServe(args: readonly string[], cwd: string): Promise<number> {
@@ -40,10 +46,14 @@ export async function runServe(args: readonly string[], cwd: string): Promise<nu
     );
   }
 
-  const uiDir = resolveUiDir();
+  const uiDir = resolveRepoPath('apps', 'ui');
+  const adapter = new UiaAdapter(
+    resolvePython(),
+    resolveRepoPath('plugins', 'workbuddy-uia', 'main.py'),
+  );
   let running;
   try {
-    running = await startServer({ port, projectRoot, uiDir });
+    running = await startServer({ port, projectRoot, uiDir, adapter });
   } catch (error) {
     return reportFailure(
       {
