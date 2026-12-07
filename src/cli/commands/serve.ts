@@ -15,6 +15,12 @@ function resolveRepoPath(...segments: string[]): string {
   return join(here, '..', '..', '..', '..', ...segments);
 }
 
+/** token 可用 BATON_TOKEN 固定，便于重启用同一地址刷新已打开的窗口 */
+function resolveToken(): string | undefined {
+  const fixed = process.env.BATON_TOKEN;
+  return fixed !== undefined && fixed.length > 0 ? fixed : undefined;
+}
+
 /** 适配器走系统 Python，可用 BATON_PYTHON 覆盖 */
 function resolvePython(): string {
   return process.env.BATON_PYTHON ?? 'python';
@@ -53,7 +59,14 @@ export async function runServe(args: readonly string[], cwd: string): Promise<nu
   );
   let running;
   try {
-    running = await startServer({ port, projectRoot, uiDir, adapter });
+    const token = resolveToken();
+    running = await startServer({
+      port,
+      projectRoot,
+      uiDir,
+      adapter,
+      ...(token === undefined ? {} : { token }),
+    });
   } catch (error) {
     return reportFailure(
       {
