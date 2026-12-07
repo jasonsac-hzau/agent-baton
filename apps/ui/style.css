@@ -288,3 +288,43 @@ body {
 
 /* 降级提示（非错误）：与 error 区分开，避免把正常降级显示成故障 */
 #meta.notice { color: var(--green, #4ec9a0); }
+
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.toggle:has(input:checked) { border-color: var(--blue); color: var(--text); }
+
+.dispatch-card {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--blue);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--blue) 8%, transparent);
+}
+
+.dispatch-card .head {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.dispatch-card .body {
+  max-height: 320px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  font: 400 12.5px/1.65 inherit;
+}

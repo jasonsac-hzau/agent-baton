@@ -117,16 +117,24 @@ interface Turn {
 
 ### 5.1 三级降级
 
+写入有两种语义，**不能混用**：
+
 ```
+① 插话（往当前会话补一句）
 用户输入 → 主进程
-   │
-   ├─ L1 插件声明 write=true？ → write（超时 10s）
-   │       └─ 失败 → 记 adapter_runs，降 L3
-   │
-   ├─ L2 CDP（仅当用户显式开启，M3）→ Input.insertText + 点击发送
-   │
-   └─ L3 剪贴板 → 前端复制 + 提示「切到目标工具 Ctrl+V」
+   ├─ L1 插件声明 write=true？ → write（超时 10s）→ 失败降 L3
+   ├─ L2 CDP（仅当用户显式开启，M3）
+   └─ L3 剪贴板 → 前端复制 + 提示 Ctrl+V
+
+② 派发（让目标工具起一个独立会话干活）
+用户输入 → POST /api/v1/dispatch → codebuddy-cli 适配器
+   ├─ 定位 CLI（npm 版 → 桌面端 lite 版）
+   ├─ 清空继承的 CODEBUDDY_* 环境
+   ├─ spawn: -p <prompt> --session-id baton-<taskId> --output-format json [--tools ""]
+   └─ 解析 JSON 取 result / session_id / usage → 失败提示 + 可退回 ①
 ```
+
+**区分理由**：① 的成本是 0，② 固定约 6.1k input tokens。混在一起会让用户误判成本。详见 `../40-decisions/DECISIONS.md` ADR-017。
 
 **当前 WorkBuddy 落在 L3**：插件如实声明 `write: false`，因为该应用忽略一切合成输入（见 §5.3）。这不影响它作为**读取**目标的完整可用性。
 

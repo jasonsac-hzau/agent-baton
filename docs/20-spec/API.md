@@ -194,6 +194,7 @@ data: {"id":"01JC...","status":"active","updatedAt":"..."}
 | --- | --- | --- | --- |
 | GET | `/health` | 否 | `{ ok, version }` |
 | GET | `/turns?agent=&limit=&detail=` | 是 | 按轮返回会话内容；`detail` 指定的轮带 `reply` 全文 |
+| POST | `/dispatch` | 是 | 用 CodeBuddy CLI 起独立会话执行任务，返回回复与用量 |
 | POST | `/send` | 是 | 把文本送到目标工具，**按适配器能力降级** |
 
 `/send` 请求体与响应：
@@ -210,6 +211,31 @@ data: {"id":"01JC...","status":"active","updatedAt":"..."}
 ```
 
 **`mode` 是契约的一部分**：客户端必须按 `mode` 决定后续动作——`clipboard` 时自行复制并提示用户粘贴，`inject` 时视为已送达。**不得把 `clipboard` 当成成功送达**。
+
+`/dispatch` 请求与响应：
+
+```jsonc
+// 请求（allowTools 默认 false，只做文本往返）
+{ "text": "把 WAL 那段补完", "taskId": "T-1", "allowTools": false }
+
+// 响应
+{
+  "ok": true,
+  "mode": "dispatch",
+  "reply": "派发成功",
+  "sessionId": "baton-T-1",      // 同 taskId 命中同一会话
+  "usage": { "input": 6062, "output": 35 },
+  "durationMs": 10186
+}
+```
+
+**约束**：`taskId` 相同的调用共享会话上下文；并发调用必须用不同 `taskId`（实测共用会导致上下文串扰）。`allowTools: true` 会放开文件与命令权限，属高风险选项，前端不得默认开启。
+
+`/health` 的 `dispatch` 字段用于前端判断是否显示派发入口：
+
+```jsonc
+{ "ok": true, "dispatch": { "available": true, "kind": "npm", "scriptPath": "..." } }
+```
 
 `/turns` 的性能要求：会话文件可达 10MB 以上，服务端必须增量解析（见 `../10-architecture/ARCHITECTURE.md` §6.1），暖态响应应在 10ms 内。
 

@@ -15,6 +15,7 @@ const state = {
   detailId: null,
   error: '',
   notice: '',
+  dispatchResult: null,
   updatedAt: '',
   sending: false,
 };
@@ -22,6 +23,7 @@ const state = {
 const el = {
   agent: document.getElementById('agent'),
   msg: document.getElementById('msg'),
+  dispatch: document.getElementById('dispatch'),
   send: document.getElementById('send'),
   meta: document.getElementById('meta'),
   refresh: document.getElementById('refresh'),
@@ -118,14 +120,29 @@ function renderStep(step) {
     </li>`;
 }
 
+function renderDispatchCard() {
+  const d = state.dispatchResult;
+  if (!d) return '';
+  const cost = d.usage ? `${d.usage.input}/${d.usage.output} tok` : '';
+  return `
+    <div class="dispatch-card">
+      <div class="head">
+        <span>CLI 派发 · ${esc(d.sessionId)}</span>
+        <span>${esc(cost)} · ${(d.durationMs / 1000).toFixed(1)}s</span>
+      </div>
+      <div class="body">${esc(d.reply || '（无回复）')}</div>
+    </div>`;
+}
+
 function renderDetail() {
+  const card = renderDispatchCard();
   const turn = state.turns.find((t) => t.id === state.selected);
   if (!turn) {
-    el.detail.innerHTML = '<p class="empty">选择左侧任一轮查看详情</p>';
+    el.detail.innerHTML = `${card}<p class="empty">选择左侧任一轮查看详情</p>`;
     return;
   }
   const steps = turn.steps.map(renderStep).join('');
-  el.detail.innerHTML = `
+  el.detail.innerHTML = `${card}
     <div class="block">
       <div class="block-label">用户输入 · ${fmtTime(turn.startedAt)}</div>
       <div class="bubble user">${esc(turn.userInput.summary || '（无文本）')}</div>
@@ -203,6 +220,32 @@ el.list.addEventListener('click', (event) => {
   void load();
 });
 
+async function dispatchTask(text) {
+  const res = await fetch('/api/v1/dispatch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken()}` },
+    body: JSON.stringify({ text }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    const e = data?.error;
+    state.error = e ? `${e.message || '派发失败'}${e.code ? `（${e.code}）` : ''}` : `派发失败（${res.status}）`;
+    render();
+    return;
+  }
+  state.error = '';
+  state.dispatchResult = {
+    reply: data.reply || '',
+    sessionId: data.sessionId || '',
+    usage: data.usage || null,
+    durationMs: Number(data.durationMs) || 0,
+  };
+  el.msg.value = '';
+  el.msg.style.height = 'auto';
+  render();
+  setNotice(`已派发 · 回复 ${state.dispatchResult.reply.length} 字`);
+}
+
 async function sendMessage() {
   const text = el.msg.value.trim();
   if (text.length === 0 || state.sending) return;
@@ -210,6 +253,10 @@ async function sendMessage() {
   el.send.disabled = true;
   el.send.textContent = '发送中';
   try {
+    if (el.dispatch.checked) {
+      await dispatchTask(text);
+      return;
+    }
     const res = await fetch('/api/v1/send', {
       method: 'POST',
       headers: {

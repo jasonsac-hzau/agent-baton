@@ -24,6 +24,9 @@
 </main>
 <footer class="composer">
   <textarea id="msg" rows="1" placeholder="写一条消息（Enter 复制，Shift+Enter 换行）· 该目标不支持程序写入，发送后粘贴一次"></textarea>
+  <label class="toggle" title="用 CodeBuddy CLI 起一个独立会话执行（消耗额度）">
+    <input type="checkbox" id="dispatch" /> 派发
+  </label>
   <button id="send" class="send" type="button">发送</button>
 </footer>
 <script type="module" src="./app.js"></script>

@@ -4,6 +4,7 @@ import { extname, join, normalize, resolve, sep } from 'node:path';
 import { createToken, isAuthorized, isHostAllowed } from './auth.js';
 import { collectTurns } from './data.js';
 import { HTTP_STATUS, type ErrorCode } from '../shared/codes.js';
+import { runTask, status as cliStatus } from '../adapters/codebuddy-cli/index.js';
 import type { UiaAdapter } from './plugin.js';
 
 export interface ServerOptions {
@@ -117,12 +118,50 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     }
 
     if (url.pathname === '/api/v1/health') {
-      sendJson(res, 200, { ok: true, version: '0.1.0' });
+      sendJson(res, 200, { ok: true, version: '0.1.0', dispatch: cliStatus() });
       return;
     }
 
     if (!isAuthorized(req, token)) {
       sendError(res, 401, 'BATON_E_AUTH', 'token 无效');
+      return;
+    }
+
+    if (url.pathname === '/api/v1/dispatch' && req.method === 'POST') {
+      let body: { text?: string; taskId?: string; allowTools?: boolean; timeoutMs?: number };
+      try {
+        body = JSON.parse(await readBody(req)) as typeof body;
+      } catch {
+        sendError(res, 400, 'BATON_E_USAGE', '请求体不是合法 JSON');
+        return;
+      }
+      const prompt = typeof body.text === 'string' ? body.text.trim() : '';
+      if (prompt.length === 0) {
+        sendError(res, 400, 'BATON_E_USAGE', 'text 不能为空');
+        return;
+      }
+
+      const result = await runTask({
+        prompt,
+        cwd: options.projectRoot,
+        allowTools: body.allowTools === true,
+        ...(typeof body.taskId === 'string' && body.taskId.length > 0 ? { taskId: body.taskId } : {}),
+        ...(typeof body.timeoutMs === 'number' ? { timeoutMs: body.timeoutMs } : {}),
+      });
+
+      if (!result.ok) {
+        const code = result.error.code;
+        sendError(res, HTTP_STATUS[code] ?? 503, code, result.error.message, result.error.detail);
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        mode: 'dispatch',
+        reply: result.data.reply,
+        sessionId: result.data.sessionId,
+        usage: result.data.usage,
+        durationMs: result.data.durationMs,
+      });
       return;
     }
 
