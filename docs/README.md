@@ -19,6 +19,7 @@ Baton 是一个不接管执行、只同步项目事实的外挂层，让开发�
 | `30-engineering/CONVENTIONS.md`    | 命名、代码、提交、评审、测试、依赖、发布规范         | 生效       |
 | `40-decisions/DECISIONS.md`        | 架构决策记录（ADR），含已否决方案             | 持续追加     |
 | `50-design/FRONTEND.md`            | 桌面端形态、视觉 token、交互与快捷键          | 视觉部分有效，交互待调 |
+| `90-research/INPUT-SYNC-SURVEY.md` | 四类输入同步方案调研与决策建议（含 CLI 发现） | 待决策 |
 | `90-research/SESSION-ARTIFACTS.md` | 三工具会话产物实测报告                    | **继续有效**，读取层依据 |
 
 ## 2 阅读顺序
