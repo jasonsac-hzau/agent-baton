@@ -129,3 +129,35 @@ codebuddy --version → 2.181.0
 1. 是否接受「为 CLI 单独登录一次」这个前置？
 2. 若 `--resume` 与桌面端并发不安全，退到 `--serve`（常驻）还是 CDP（改启动方式）？
 3. 驱动级注入（B）是否明确排除？——建议排除。
+
+## 6 实测结果（2026-12-07 23:10）
+
+环境：`@tencent-ai/codebuddy-code@2.190.0` 已全局安装，OAuth 登录完成（国内站，账号与 WorkBuddy 同一体系）。
+
+| # | 验证项 | 结果 | 数据 |
+| --- | --- | --- | --- |
+| 1 | `codebuddy -p` 非交互派发 | ✅ | 返回 `result` + `session_id`；单次约 **8s**、**6.1k input tokens**（`--tools ""`） |
+| 2 | 桌面端内置 lite CLI（2.181.0）复用登录态 | ✅ | 同一 `~/.codebuddy` 登录态直接可用，**无需安装 npm 包** |
+| 3 | `--resume` 接续桌面端会话 | ❌ | 目录编码不一致（CLI 写 `c-sac-agent-baton`，桌面端写 `C-sac-agent-baton`）；且 resume 重放整份 transcript（当前 11.8MB），成本与上下文均不可接受 |
+| 4 | 并发写同一 `session-id` | ⚠️ | 文件不损坏（10 行、0 损坏），但上下文会互相干扰（另一轮测试中进程 1 同时看到两条 prompt） |
+
+### 6.1 必须清空继承的环境变量（关键）
+
+WorkBuddy 宿主会向子进程注入 **188 个 `CODEBUDDY_*` 变量**（含 `CODEBUDDY_DISABLE_USER_STATE=1`、`CODEBUDDY_REMOTE_CONFIG_DISABLED=1` 等）。带着它们执行 `-p` 会直接返回 `Authentication required`，即使已登录。
+
+**实现要求**：Baton 拉起 CLI 时必须清空继承的 `CODEBUDDY_*`，只注入自己需要的（`CODEBUDDY_FORCE_LITE_WB_BUNDLE`、`CODEBUDDY_CONFIG_DIR`）。
+
+### 6.2 CLI 自带会话连续性
+
+`--session-id <id>` 可自定义且落盘为 `<config>/projects/<enc>/<id>.jsonl`。用同一 id 连续调用，第二次能看到上一轮内容（实测两条冲突指令被模型同时识别）。**因此不需要依赖 resume 桌面会话**——改用「任务线程」语义：一个任务一个 session id，Baton 全程持有。
+
+### 6.3 修订后的交付机制
+
+| 场景 | 机制 |
+| --- | --- |
+| 派发一个任务 | `codebuddy -p --session-id baton-<taskId> --output-format json`，cwd = 项目根 |
+| 追问同一任务 | 复用同一 `baton-<taskId>` |
+| 往当前打开的会话插话 | 仍走剪贴板（CLI 无法接续桌面会话） |
+| 并发多任务 | 每个任务独立 session id，**禁止共用** |
+
+**成本**：每次调用固定约 6.1k input tokens（工具禁用时）。免费档 500 积分/月只够验证链路，不适合跑量；跑量需标准版或第三方模型（`CODEBUDDY_BASE_URL`）。
