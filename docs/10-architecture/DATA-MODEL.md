@@ -3,29 +3,40 @@
 | 项 | 内容 |
 | --- | --- |
 | 文档编号 | BATON-ARC-002 |
-| 版本 | V0.1 |
+| 版本 | **V2.0**（schema v2） |
 | 状态 | 待评审 |
-| 最后更新 | 2026-12-04 |
-| 依赖文档 | `ARCHITECTURE.md`、`../README.md`（§3.3 标识与时间） |
+| 最后更新 | 2026-12-07 |
+| 依赖文档 | `ARCHITECTURE.md` §4、`../README.md` §3.3 |
 
-## 1 实体关系
+> V2 重写：定位改为双向控制台。**核心变化是「不持久化会话内容」**——库只存游标、统计与插件调用记录。旧版六态事实机降级为可选能力。
+
+## 1 存什么，不存什么
+
+| 存 | 不存 | 原因 |
+| --- | --- | --- |
+| 会话文件路径与读取游标 | 会话原文、事件内容 | 文件已是事实来源，再存一份会双写、扩大隐私面、库膨胀 |
+| 每轮的统计（改了几个文件、跑几次命令、失败几次、token） | 每轮的具体内容 | 路由只需要统计，展示时实时读文件 |
+| 插件调用记录（方法、耗时、结果） | 插件日志全文 | 诊断只需摘要 |
+| 项目事实（可选，P3 起用） | — | 路由可参考项目约束 |
+
+**一个会话 1200 行事件，如果存库，单库很快到几百 MB。** 这是本设计刻意避免的。
+
+## 2 实体关系
 
 ```
-projects 1 ──── n facts 1 ──── n fact_events
-    │
-    └── 1 ──── n stream_cursors
+projects 1 ── n sessions 1 ── n agent_runs
+    │                              │
+    └── n facts                    └── （无外键，adapter_runs 独立）
 
-adapters          独立表，记录接口能力与最后出现时间
+adapter_runs    独立表，按 agent + 时间索引
 ```
 
-Board 只有这五张表。**新增表必须开 ADR**，因为 Board 是唯一真相源，表结构变更意味着迁移成本。
-
-## 2 DDL
+## 3 DDL（schema v2）
 
 ```sql
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 
 CREATE TABLE projects (
   id          TEXT PRIMARY KEY,
@@ -34,221 +45,172 @@ CREATE TABLE projects (
   created_at  TEXT NOT NULL
 );
 
+CREATE TABLE sessions (
+  id           TEXT PRIMARY KEY,
+  project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  agent        TEXT NOT NULL,                 -- workbuddy | dsh | claude-code
+  tool_session TEXT NOT NULL,                 -- 工具侧的会话 id
+  file_path    TEXT NOT NULL,                 -- 会话文件绝对路径
+  cursor       TEXT NOT NULL DEFAULT '0',     -- 字节偏移或 seq，编码后存储
+  file_size    INTEGER NOT NULL DEFAULT 0,
+  first_line_hash TEXT NOT NULL DEFAULT '',   -- 用于检测文件被替换
+  last_seen_at TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  UNIQUE (agent, tool_session)
+);
+
+CREATE TABLE agent_runs (
+  id             TEXT PRIMARY KEY,
+  project_id     TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  session_id     TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  agent          TEXT NOT NULL,
+  turn_id        TEXT NOT NULL,               -- 对应 StreamEvent 中的轮次
+  started_at     TEXT NOT NULL,
+  ended_at       TEXT NOT NULL,
+  files_changed  INTEGER NOT NULL DEFAULT 0,
+  commands_run   INTEGER NOT NULL DEFAULT 0,
+  failures       INTEGER NOT NULL DEFAULT 0,
+  tokens         INTEGER NOT NULL DEFAULT 0,
+  summary        TEXT NOT NULL DEFAULT ''     -- ≤120 字符，不含正文
+);
+
+CREATE TABLE adapter_runs (
+  id         TEXT PRIMARY KEY,
+  agent      TEXT NOT NULL,
+  method     TEXT NOT NULL CHECK (method IN ('probe','write','focus','shutdown')),
+  started_at TEXT NOT NULL,
+  dur_ms     INTEGER NOT NULL,
+  ok         INTEGER NOT NULL CHECK (ok IN (0,1)),
+  error_code TEXT NOT NULL DEFAULT '',
+  detail     TEXT NOT NULL DEFAULT '{}'
+);
+
+-- 保留自 v1，P3 路由起用；不参与核心链路
 CREATE TABLE facts (
-  id            TEXT PRIMARY KEY,
-  project_id    TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  scope         TEXT NOT NULL CHECK (scope IN ('project','module','file')),
-  scope_ref     TEXT NOT NULL DEFAULT '',
-  kind          TEXT NOT NULL CHECK (kind IN ('约束','决策','接口','结构','陷阱')),
-  key           TEXT NOT NULL,
-  value         TEXT NOT NULL,
-  confidence    REAL NOT NULL DEFAULT 1.0 CHECK (confidence >= 0 AND confidence <= 1),
-  status        TEXT NOT NULL CHECK (status IN ('pending','active','conflicted','superseded','retracted','stale')),
-  source_tool   TEXT NOT NULL DEFAULT '',
-  source_session TEXT NOT NULL DEFAULT '',
-  created_at    TEXT NOT NULL,
-  updated_at    TEXT NOT NULL,
+  id          TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  scope       TEXT NOT NULL CHECK (scope IN ('project','module','file')),
+  scope_ref   TEXT NOT NULL DEFAULT '',
+  kind        TEXT NOT NULL CHECK (kind IN ('约束','决策','接口','结构','陷阱')),
+  key         TEXT NOT NULL,
+  value       TEXT NOT NULL,
+  confidence  REAL NOT NULL DEFAULT 1.0,
+  status      TEXT NOT NULL CHECK (status IN ('pending','active','conflicted','superseded','retracted','stale')),
+  source_tool TEXT NOT NULL DEFAULT '',
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
   superseded_by TEXT REFERENCES facts(id)
 );
-
-CREATE TABLE fact_events (
-  id       TEXT PRIMARY KEY,
-  fact_id  TEXT NOT NULL REFERENCES facts(id) ON DELETE CASCADE,
-  action   TEXT NOT NULL CHECK (action IN ('capture','confirm','retract','supersede','conflict','stale','resolve','edit')),
-  payload  TEXT NOT NULL DEFAULT '{}',
-  actor    TEXT NOT NULL DEFAULT 'user',
-  ts       TEXT NOT NULL
-);
-
-CREATE TABLE adapters (
-  name         TEXT PRIMARY KEY,
-  version      TEXT NOT NULL,
-  capabilities TEXT NOT NULL DEFAULT '{}',
-  last_seen_at TEXT NOT NULL
-);
-
-CREATE TABLE stream_cursors (
-  agent      TEXT PRIMARY KEY,
-  session_id TEXT NOT NULL,
-  cursor     TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
 ```
 
-## 3 字段说明
+v1 的 `adapters` 与 `stream_cursors` 表**废弃但保留**（不 DROP，避免迁移风险），代码不再读写。
 
-### 3.1 `facts`
+## 4 字段要点
+
+### 4.1 `sessions`
 
 | 字段 | 说明 |
 | --- | --- |
-| `id` | ULID，对外暴露的事实标识 |
-| `scope` | `project` 全项目 / `module` 某目录 / `file` 某文件 |
-| `scope_ref` | scope 为 `project` 时为空串，否则存相对项目根的 POSIX 路径（统一用 `/`，不存盘符） |
-| `kind` | 五类之一，决定注入排序权重 |
-| `key` | 规范化后的稳定标识，用于去重与冲突判定。生成规则见 §5 |
-| `value` | 事实正文，一句话，长度上限 500 字符 |
-| `confidence` | 0–1。规则采集默认 0.6，用户手写 1.0 |
-| `status` | 六态，见 §4 |
-| `source_tool` | `workbuddy` / `dsh` / `claude-code` / `manual` |
-| `source_session` | 会话 id，手工创建时为空 |
-| `superseded_by` | 被哪条事实取代，仅 `superseded` 状态有值 |
+| `cursor` | JSONL 存字节偏移，zstd 存 `seq`。**必须是不透明字符串**，客户端不得解析 |
+| `file_size` | 上次读取时的文件大小，用于快速判断是否有新增 |
+| `first_line_hash` | 文件首行的 sha256 前 16 位，用于检测「会话文件被替换」 |
+| `last_seen_at` | 最近一次读到新内容的时间，用于选择「当前会话」 |
 
-### 3.2 `fact_events`
+**游标失效判定**：`file_size < cursor 的字节偏移` 或 `first_line_hash` 变化 → 重置游标为 0，重新读。
 
-只追加，永不 UPDATE 或 DELETE。`payload` 存 JSON 字符串，用于回放。
+### 4.2 `agent_runs`
 
-| action | 触发 | payload 关键字段 |
-| --- | --- | --- |
-| `capture` | 采集入库 | `{source_tool, session, raw_hash}` |
-| `confirm` | 用户确认候选 | `{from:'pending'}` |
-| `retract` | 用户撤销 | `{reason}` |
-| `supersede` | 被新事实取代 | `{by:'<ulid>'}` |
-| `conflict` | 检测到冲突 | `{with:'<ulid>', field:'value'}` |
-| `stale` | 超期降级 | `{last_hit_at}` |
-| `resolve` | 冲突裁决 | `{choice:'keep'\|'replace'\|'both'}` |
-| `edit` | 用户改正文 | `{field:'value'}` |
+路由的数据基础。每轮结束（下一个 `ask` 出现或会话终止）时写入一条。
 
-### 3.3 `stream_cursors`
+| 字段 | 来源 |
+| --- | --- |
+| `files_changed` | 该轮内 `kind='mod'` 且 `target` 去重后的数量 |
+| `commands_run` | `kind='cmd'` 的事件数 |
+| `failures` | `function_call_result.status` 非成功，或命令退出码非 0 的计数 |
+| `tokens` | 该轮首尾 `context-usage` 事件的差值 |
+| `summary` | 该轮首个 `mod` 的 target + 步骤数，如 `src/db/driver.ts +12 步` |
 
-信息流的增量位置。**不存事件内容**，只存位置。
+**不存任务类型**：P3 再按需加 `task_kind` 字段，避免现在猜错分类维度。
+
+### 4.3 `adapter_runs`
 
 | 字段 | 说明 |
 | --- | --- |
-| `agent` | 工具标识 |
-| `session_id` | 当前跟踪的会话 |
-| `cursor` | 不透明游标。jsonl 存 `字节偏移`，zstd 存 `seq` 值。客户端不得解析 |
-| `updated_at` | 最后读取时间，用于判断游标是否过期（会话文件被替换后游标失效） |
+| `dur_ms` | 方法耗时。超过 2000ms 的 `write` 应当告警 |
+| `ok` | 0/1 而非布尔，SQLite 无原生布尔 |
+| `detail` | JSON 字符串，插件返回的 `detail` 原样存 |
 
-## 4 状态机
+**保留期**：30 天，由 `baton doctor --prune` 清理。
 
-```
-                    ┌──────────┐
-      capture ────▶ │ pending  │
-                    └────┬─────┘
-              confirm    │    retract
-                  ┌──────┴──────┐
-                  ▼             ▼
-             ┌─────────┐   ┌───────────┐
-             │ active  │   │ retracted │  ← 终态
-             └────┬────┘   └───────────┘
-        ┌─────────┼──────────┐
-        │         │          │
-   supersede   retract    stale
-        │         │          │
-        ▼         ▼          ▼
- ┌────────────┐  │     ┌──────────┐
- │ superseded │  │     │  stale   │
- └────────────┘  │     └────┬─────┘
-                 │          │ 重新命中
-                 │          └────▶ active
-                 │
-  capture 冲突   ▼
-            ┌────────────┐
-            │ conflicted │
-            └─────┬──────┘
-        resolve   │
-      ┌───────────┼───────────┐
-      ▼           ▼           ▼
-   active    superseded   retracted
-```
+## 5 状态机（仅 facts 使用）
 
-不可逆规则：
-
-1. `retracted` 是终态，不可变回任何状态；要恢复只能新建一条。
-2. `superseded` 不可逆，链路通过 `superseded_by` 单向延伸。
-3. 只有 `pending` 和 `conflicted` 可以被确认。
-
-## 5 key 生成规则
-
-去重与冲突判定都依赖 `key`，规则必须稳定且可重现：
+facts 表沿用 v1 的六态，但**当前不参与核心链路**：
 
 ```
-key = lowercase(trim(主体 + ":" + 动作或属性))
+pending → active / conflicted / retracted
+active  → superseded / retracted / stale
+stale   → active
+conflicted → active（resolve）/ superseded / retracted
+retracted / superseded 为终态
 ```
 
-示例：
+不变量：
 
-| 事实正文 | key |
-| --- | --- |
-| 测试文件与源码同目录，不建 tests/ 目录 | `test:co-located` |
-| 禁用 ORM helper，直接用 query builder | `db:no-orm-helper` |
-| Board 是唯一写入口，Artifact 单向派生 | `board:single-writer` |
-
-人工录入时由用户填 key（可留空，系统按正文首 8 个汉字生成，并标 `confidence=1.0`）。采集时由 Adapter 生成，同一工具的生成规则写在该 Adapter 内，**不得跨 adapter 复用**，避免规则耦合。
-
-## 6 不变量
-
-数据库层面用部分唯一索引兜底，业务层仍需检查，给出可读错误。
-
-| 编号 | 不变量 | 保障方式 |
+| 编号 | 不变量 | 保障 |
 | --- | --- | --- |
-| INV-1 | 同 project + scope + scope_ref + kind + key 下，最多一条 `active` | 部分唯一索引 |
-| INV-2 | `superseded` 必须有 `superseded_by`，且指向同 project 的事实 | CHECK + 应用校验 |
-| INV-3 | `scope='project'` 时 `scope_ref` 必须为空串 | CHECK |
-| INV-4 | `fact_events` 只追加 | 应用层禁止 UPDATE/DELETE，无触发器 |
-| INV-5 | `created_at <= updated_at` | 应用层写入时保证 |
-| INV-6 | `value` 长度 ≤ 500，`key` 长度 ≤ 120 | CHECK |
+| INV-1 | 同 project + scope + scope_ref + kind + key 最多一条 `active` | 部分唯一索引 |
+| INV-2 | `superseded` 必须有 `superseded_by` | CHECK |
+| INV-3 | `scope='project'` 时 `scope_ref` 为空 | CHECK |
+| INV-4 | `value` ≤ 500、`key` ≤ 120 | CHECK |
 
-```sql
-CREATE UNIQUE INDEX ux_facts_active
-  ON facts(project_id, scope, scope_ref, kind, key)
-  WHERE status = 'active';
-```
-
-SQLite 部分索引可用，这是 INV-1 的唯一可靠保障——应用层并发写入时，唯一索引会直接拒绝而不是产生两条 active。
-
-## 7 索引
+## 6 索引
 
 | 索引 | 用途 |
 | --- | --- |
-| `ux_facts_active`（部分唯一） | 注入集与去重 |
-| `ix_facts_project_status` | 列表页默认查询 |
-| `ix_facts_project_scope` | 作用域树计数 |
-| `ix_events_fact_ts` | 单条事实的事件流回放 |
-| `ix_events_ts` | 全局变更流（SSE 补发） |
+| `ux_sessions_agent_tool`（唯一） | 会话去重 |
+| `ix_sessions_project_seen` | 找当前会话 |
+| `ix_runs_project_agent_time` | 路由查询：某 agent 近期表现 |
+| `ix_adapter_runs_agent_time` | 诊断 |
+| `ux_facts_active`（部分唯一） | 事实去重 |
 
-索引总条目控制在 5 个以内。1000 条事实规模下，这些索引已足够，不要预设过早优化。
+## 7 路由查询（P3 用）
 
-## 8 迁移策略
-
-| 规则 | 说明 |
-| --- | --- |
-| 版本载体 | `PRAGMA user_version`，与 `docs/README.md` §3.4 的 schema 版本一致 |
-| 迁移文件 | `packages/core/migrations/NNN_description.sql`，三位数字顺序执行 |
-| 执行时机 | 打开 db 时检查 `user_version`，落后则按序执行，全部在单事务内 |
-| 备份 | 迁移前复制为 `board.db.bak.v{旧版本}`，成功后保留，失败则回滚并提示路径 |
-| 禁止 | 不写 `DOWN` 迁移。版本只向前，回退靠备份文件 |
-| 兼容 | 新版本代码必须能读旧版本数据（迁移自动执行），旧版本代码不保证读新数据 |
-
-首版只有一个迁移 `001_init.sql`，内容即 §2 的 DDL。
-
-## 9 常见查询
-
-写在这里是为了让索引与实现对齐，避免「先全表捞出再在应用层过滤」。
+写在这里是为了让索引与实现对齐：
 
 ```sql
--- 列表页：按状态分页
-SELECT id, scope, scope_ref, kind, key, value, status, updated_at
-FROM facts
-WHERE project_id = ? AND status = ?
-ORDER BY updated_at DESC
-LIMIT ? OFFSET ?;
+-- 某 agent 近 30 天的表现
+SELECT agent,
+       COUNT(*)              AS runs,
+       AVG(files_changed)    AS avg_files,
+       SUM(failures) * 1.0 / MAX(SUM(commands_run), 1) AS fail_rate,
+       AVG(tokens)           AS avg_tokens
+FROM agent_runs
+WHERE project_id = ? AND started_at >= ?
+GROUP BY agent;
 
--- 注入集：项目级 + 指定路径前缀，只要 active
-SELECT id, kind, key, value, scope, scope_ref, updated_at
-FROM facts
-WHERE project_id = ?
-  AND status = 'active'
-  AND (scope = 'project' OR scope_ref = ? OR scope_ref LIKE ? || '/%');
-
--- 作用域计数
-SELECT scope, scope_ref, COUNT(*) FROM facts
-WHERE project_id = ? AND status = 'active'
-GROUP BY scope, scope_ref;
-
--- 单条事件流
-SELECT action, payload, actor, ts FROM fact_events
-WHERE fact_id = ? ORDER BY ts ASC;
+-- 最近一次未结束的轮（用于恢复「进行中」状态）
+SELECT * FROM agent_runs
+WHERE session_id = ? ORDER BY started_at DESC LIMIT 1;
 ```
 
-`LIKE ? || '/%'` 的写法依赖 `scope_ref` 使用 POSIX `/` 分隔且无盘符，这是 INV-3 之外的隐性约定，迁移与录入两处都要保证。
+## 8 迁移
+
+| 版本 | 内容 |
+| --- | --- |
+| v1 | 初始化：projects / facts / fact_events / adapters / stream_cursors |
+| **v2** | 新增 sessions / agent_runs / adapter_runs；废弃 adapters / stream_cursors（保留不删） |
+
+规则不变：**只向前迁移，不写 DOWN**。迁移前备份 `board.db.bak.v{旧版本}`。
+
+v1 数据迁移：`facts` 与 `projects` 原样保留；`stream_cursors` 的数据丢弃（新的 `sessions.cursor` 从 0 开始重读）。
+
+## 9 容量估算
+
+| 表 | 单行大小 | 一年量级 | 体积 |
+| --- | --- | --- | --- |
+| sessions | ~400 字节 | 500 条 | 200 KB |
+| agent_runs | ~200 字节 | 5000 条 | 1 MB |
+| adapter_runs | ~250 字节 | 20000 条 | 5 MB（prune 后 < 1MB） |
+| facts | ~600 字节 | 500 条 | 300 KB |
+
+**总计 < 10 MB**。这正是「不存会话内容」换来的。

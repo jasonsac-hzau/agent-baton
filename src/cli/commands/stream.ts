@@ -9,7 +9,7 @@ import { collapseEvents, totalRepeats } from '../../domain/collapse.js';
 const STREAM_USAGE =
   '用法：baton stream [--limit 50] [--stats] [--with-dec] [--session <路径>] [--json]';
 
-const KIND_ORDER = ['mod', 'cmd', 'read', 'dec', 'ask', 'fact'] as const;
+const KIND_ORDER = ['mod', 'cmd', 'read', 'dec', 'ask', 'reply', 'fact'] as const;
 
 function printStats(stats: ParseStats, sessionPath: string): void {
   printLine(`会话文件：${sessionPath}`);

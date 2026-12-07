@@ -13,7 +13,7 @@
 ## 1 事件结构
 
 ```ts
-export type EventKind = 'mod' | 'read' | 'dec' | 'cmd' | 'ask' | 'fact';
+export type EventKind = 'mod' | 'read' | 'dec' | 'cmd' | 'ask' | 'reply' | 'fact';
 
 export interface StreamEvent {
   seq: number;      // 工具内单调递增，用于游标与去重
@@ -39,7 +39,8 @@ export interface StreamEvent {
 | `read` | 读取了文件或搜索 | 读文件、glob、grep 类调用 |
 | `dec` | 做出判断或结论 | 推理片段、含决策标记的助手回复 |
 | `cmd` | 执行了命令 | shell 类工具调用 |
-| `ask` | 提问或请求确认 | 用户输入、助手反问 |
+| `ask` | 提问或请求确认 | 用户输入 |
+| `reply` | 助手回复文本 | `message` role=assistant |
 | `fact` | 与事实相关的动作 | 创建候选、确认、撤销 |
 
 `dec` 与 `fact` 的区分：`dec` 是过程性判断，`fact` 是已经进入 Board 的结果。
@@ -91,7 +92,8 @@ export interface StreamEvent {
 | `function_call_result` | 不进事件流 | 作为前一条的 `ref` 补充，或直接丢弃 |
 | `reasoning` | `dec` | 最可靠的一类，直接映射 |
 | `file-history-snapshot` | `mod` | 文件变更，`target` 取变更路径 |
-| `message` | `ask` / `dec` | 按 §3 判定 |
+| `message` role=user | `ask` | 摘要取首句 |
+| `message` role=assistant | **`reply`** | 摘要取首句；完整内容由前端按 seq 回查文件 |
 | `context-usage` | 不进事件流 | 供 token 预算条使用 |
 | `session-meta` | 不进事件流 | 会话元信息 |
 | `acp-terminal-state` | 不进事件流 | 终端状态噪声 |

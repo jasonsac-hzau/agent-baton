@@ -239,11 +239,21 @@ function mapMessage(
   ctx: RecordContext,
   ts: string,
 ): MapOutcome {
-  if (record.role !== 'user') return { kind: 'drop', reason: 'assistant-message-duplicate' };
+  const role = typeof record.role === 'string' ? record.role : '';
   const cleaned = stripSystemBlocks(extractText(record.content));
   if (cleaned.length === 0) return { kind: 'drop', reason: 'empty-message-after-strip' };
+
   const ref = typeof record.id === 'string' ? `id:${record.id.slice(0, 8)}` : '';
-  return makeEvent(ctx, 'ask', ts, { path: '', label: '' }, clean(cleaned, 60), ref);
+  const empty: Target = { path: '', label: '' };
+
+  if (role === 'user') {
+    return makeEvent(ctx, 'ask', ts, empty, clean(cleaned, 60), ref);
+  }
+  if (role === 'assistant') {
+    const firstSentence = cleaned.split(/[。；\n]/u)[0] ?? cleaned;
+    return makeEvent(ctx, 'reply', ts, empty, clean(firstSentence, 60), ref);
+  }
+  return { kind: 'drop', reason: `unknown-role:${role}` };
 }
 
 export function mapRecord(

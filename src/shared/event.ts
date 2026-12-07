@@ -1,4 +1,4 @@
-export const EVENT_KINDS = ['mod', 'read', 'dec', 'cmd', 'ask', 'fact'] as const;
+export const EVENT_KINDS = ['mod', 'read', 'dec', 'cmd', 'ask', 'reply', 'fact'] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
 export const DEGRADED_REASONS = [

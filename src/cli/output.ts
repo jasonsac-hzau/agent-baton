@@ -7,6 +7,7 @@ const KIND_LABEL: Record<EventKind, string> = {
   dec: '决策',
   cmd: '命令',
   ask: '提问',
+  reply: '回复',
   fact: '事实',
 };
 

@@ -3,199 +3,190 @@
 | 项 | 内容 |
 | --- | --- |
 | 文档编号 | BATON-ARC-001 |
-| 版本 | V0.1 |
+| 版本 | **V2.0**（三进程架构） |
 | 状态 | 待评审 |
-| 最后更新 | 2026-12-04 |
-| 依赖文档 | `../00-charter/PRD.md`、`DATA-MODEL.md`、`TECH-STACK.md`、`../20-spec/API.md` |
+| 最后更新 | 2026-12-07 |
+| 依赖文档 | `../01-plan/PROJECT-PLAN.md`、`DATA-MODEL.md`、`../20-spec/ADAPTER-PROTOCOL.md` |
+
+> V2 重写：定位由「只读事实同步层」改为「双向控制台」，架构从单进程改为三进程。V1 内容已作废。
 
 ## 1 设计目标
 
 | 目标 | 技术含义 |
 | --- | --- |
-| 不接管执行 | 进程不持有 agent 的 stdin/stdout，不调用模型，只读文件与写托管区块 |
-| 单一真相源 | 所有写入收敛到 Board，Artifact 单向派生，禁止反向覆盖 |
-| 失败可退化 | 任一 Adapter 不可用时，其余功能正常，且明确告知用户 |
-| 本地优先 | 无网络依赖，无遥测，事实不出本机 |
-| 可被审计 | 事实的每次变更都留事件，可回放到任意时点 |
+| 统一读写 | 读各工具输出到一处，写回目标工具的输入框 |
+| 不接管执行逻辑 | 不决定 agent 怎么做，只传话与展示 |
+| 崩溃隔离 | 任一插件或渲染进程崩溃不影响其余功能 |
+| 默认安全 | 默认配置不引入可利用的本地攻击面 |
+| 可降级 | 写入失败时退回剪贴板，只读始终可用 |
 
-## 2 分层
+## 2 三进程架构
 
 ```
-┌─────────────────────────────────────────────┐
-│  apps/desktop (Tauri)  │  apps/ui (浏览器)   │  表现层
-└───────────────┬─────────────────────────────┘
-                │ HTTP /api/v1 + SSE
-┌───────────────▼─────────────────────────────┐
-│  packages/server                             │  接入层：路由、鉴权、序列化
-└───────────────┬─────────────────────────────┘
-                │ 调用 usecase
-┌───────────────▼─────────────────────────────┐
-│  packages/core                               │  领域层：事实状态机、注入裁剪、派生
-│  ├── db/         SQLite 访问（唯一入口）      │
-│  ├── usecases/   用例（CLI 与 HTTP 共用）     │
-│  └── ports/      接口定义（Adapter/Db/Clock） │
-└───────────────┬─────────────────────────────┘
-                │ 实现 ports
-┌───────────────▼─────────────────────────────┐
-│  packages/adapters/{workbuddy,dsh,claude}    │  适配层：注入、采集、事件解析
-└─────────────────────────────────────────────┘
-
-packages/cli  ──▶  packages/core（直接调用 usecase，不经 server）
+┌─────────────────────────────────────────┐
+│ Tauri 壳（Rust）                          │
+│   窗口 · 托盘 · 全局快捷键 · sidecar 生命周期  │
+│   └── WebView：原生 HTML/CSS/JS（零构建）    │
+└──────────────────┬──────────────────────┘
+                   │ HTTP + SSE（127.0.0.1，Bearer token）
+┌──────────────────▼──────────────────────┐
+│ Node 主进程（Tauri sidecar）              │
+│   ├── 读取器：jsonl / zstd 增量 tail        │
+│   ├── 聚合器：事件 → 「一轮」                │
+│   ├── 写入调度：选插件 → 调用 → 降级         │
+│   ├── 路由器：历史表现 + 配额（P3）           │
+│   └── 插件监督：spawn / 探活 / 重启          │
+└──────────────────┬──────────────────────┘
+                   │ stdio JSON Lines（见 ADAPTER-PROTOCOL.md）
+┌──────────────────▼──────────────────────┐
+│ 适配器插件（独立可执行文件）                  │
+│   workbuddy-uia.exe（Go）                 │
+│   dsh-uia.exe（Go）                       │
+│   clipboard（TS 内置，非独立进程）           │
+└─────────────────────────────────────────┘
 ```
 
-## 3 依赖方向（铁律）
+## 3 语言与职责边界（铁律）
 
-违反即视为架构缺陷，CI 用 `dependency-cruiser` 或 ESLint `no-restricted-imports` 拦截。
-
-| 包 | 允许依赖 | 禁止依赖 |
+| 语言 | 只负责 | 不得触碰 |
 | --- | --- | --- |
-| `core` | 仅 Node 内置模块 | 任何 adapter、server、cli、前端库 |
-| `adapters/*` | `core` 的 ports 与类型 | 其他 adapter、server、cli |
-| `server` | `core`、Node 内置 | adapter（通过 core 的注册表间接取）、前端代码 |
-| `cli` | `core`、`server`（仅 serve 子命令） | 前端代码 |
-| `ui` | 无（只发 HTTP 请求） | `core`、`adapters`（跨进程，不得直接 import） |
+| TypeScript | 读取、聚合、存储、路由、HTTP/SSE、插件管理 | Windows 原生 API |
+| Go | UIA 写入、窗口枚举、剪贴板 | 解析、存储、路由、任何业务逻辑 |
+| Rust | Tauri 窗口/托盘/快捷键/sidecar 生命周期 | 业务逻辑、文件解析 |
+| JS（WebView） | 渲染与交互 | 直接读写文件、直接调插件 |
 
-两条最容易破的：
+违反即架构缺陷。评审逐条对照。
 
-1. **ui 不得 import core 的类型**。共享类型放在独立的 `packages/shared`，只含纯类型与常量，不含逻辑。
-2. **core 不得 import adapter**。adapter 通过启动时注册进 core 的 `AdapterRegistry`，方向是 adapter → core 注册，不是 core → adapter 查找。
+## 4 读取流程
 
-## 4 关键流程
+### 4.1 定位会话
 
-### 4.1 初始化
+按项目根路径编码出工具目录（`../90-research/SESSION-ARTIFACTS.md` §5 已验证）：
 
 ```
-baton init
-  → 校验当前目录是否 git 仓库（警告但不阻断）
-  → 创建 .baton/board.db，执行 schema DDL
-  → 写入 projects 表（root_path 规范化后的小写绝对路径）
-  → 生成 .baton/artifact.yaml 与 BATON.md（空集）
-  → 追加 .gitignore 规则：.baton/board.db、.baton/stream/、.baton/logs/
-  → 幂等：重复执行不报错，不覆盖已有数据
+WorkBuddy  ~/.workbuddy/projects/<enc>/*.jsonl           未压缩，按字节偏移 tail
+dsh        ~/.dsh/sessions/<enc>/<session>/v4.jsonl.zstd  zstd，按 seq 增量
 ```
 
-### 4.2 采集
+取 `mtime` 最新的文件为「当前会话」。
 
-```
-baton capture [--since <cursor>]
-  → Adapter.detect() 判断工具可用性
-  → Adapter.capture() 读会话产物，产出候选事实（未入库）
-  → 去重：按 (project, scope, kind, normalized_key) 查找已有事实
-      · 完全相同 → 丢弃
-      · 内容不同但 key 相同 → 标 conflicted
-      · 无匹配 → 插入，status = pending
-  → 每条写入 fact_events（action = capture）
-```
+### 4.2 增量读取
 
-### 4.3 派生
-
-```
-baton derive [--scope <s>]
-  → 读取 status ∈ {active} 的事实（conflicted / pending / stale 一律排除）
-  → 按 scope 分组，同组内按 kind 权重与 updated_at 排序
-  → 渲染 artifact.yaml（稳定排序：scope → kind → key）与 BATON.md
-  → 写文件头：schema 版本、生成时间、禁止手改提示
-  → 不写 Board，派生是纯函数
-```
-
-### 4.4 注入
-
-```
-baton inject --tool workbuddy
-  → 计算 token 预算（默认 10k，可配置）
-  → 取 active 事实，按「约束 > 决策 > 接口 > 结构 > 陷阱」+ 新鲜度排序
-  → 超预算时截断，记录被截断的条数与 id 到日志
-  → Adapter.pull() 读现有托管区块
-  → 替换区块内容，保留区块外文本
-  → 幂等：相同输入产生字节级一致的输出
-```
-
-### 4.5 信息流
-
-```
-GET /api/v1/stream/:agent?since=<cursor>
-  → 定位会话文件（按项目根推导编码目录，取 mtime 最新）
-  → 从 cursor 处增量读取（jsonl 按字节偏移；zstd 整个解压后按 seq）
-  → 解析为统一事件（映射规则见 EVENT-MODEL）
-  → 过滤：命中密钥模式跳过；超出项目根路径跳过
-  → 返回事件列表 + 新 cursor
-```
-
-信息流是**只读旁路**，不写 Board，不参与注入。唯一例外是 `promote`：把某条事件提升为候选事实，走 4.2 的去重逻辑。
-
-## 5 进程模型
-
-| 形态 | 进程 | 数据访问 |
+| 格式 | 游标 | 失效判定 |
 | --- | --- | --- |
-| CLI | `baton` 单进程 | 直接打开 board.db |
-| 浏览器模式 | `baton ui` 起 server 子进程 + 用户浏览器 | server 独占打开 db |
-| 桌面模式 | Tauri 壳 + sidecar（`baton serve`）+ WebView | sidecar 独占打开 db |
+| JSONL | 字节偏移 | 文件大小小于偏移，或首行 hash 变化 |
+| zstd | `seq` 值 | seq 不连续，或文件被替换 |
 
-**并发写约束**：SQLite 用 WAL 模式，支持多读单写。Baton 允许 CLI 与 UI 同时存在，但不保证多写进程安全。
+游标存 `sessions` 表，**存位置不存内容**。
 
-缓解措施（三条同时生效）：
+### 4.3 「一轮」的聚合
 
-1. 所有写操作包在短事务内，单事务耗时目标 < 10ms。
-2. `PRAGMA busy_timeout = 5000`，写锁等待上限 5 秒。
-3. 写冲突返回 `BATON_E_DB_BUSY`，CLI 提示用户关闭 UI 后重试，不自动重试。
+这是面板正确性的核心，规则如下：
 
-## 6 错误处理
-
-**统一结果类型**，core 不向上抛业务异常：
+```
+一轮 = 一个 ask 事件（用户输入）起，到下一个 ask 事件前止
+```
 
 ```ts
-type Result<T> =
-  | { ok: true; data: T }
-  | { ok: false; error: { code: ErrorCode; message: string; detail?: unknown } };
+interface Turn {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly startedAt: string;
+  readonly endedAt: string | null;    // null = 进行中
+  readonly userInput: StreamEvent;    // kind = ask
+  readonly steps: StreamEvent[];      // mod / cmd / read / dec，按时间序
+  readonly toolCalls: number;
+  readonly failures: number;
+  readonly tokenDelta: number | null;
+}
 ```
 
-三层映射，错误码是唯一跨层标识：
+**已知风险**：一轮可能包含上百个步骤，UI 必须支持折叠；聚合准确率由 P0 验证。
 
-| 层 | 行为 |
+### 4.4 推送
+
+主进程把新事件通过 SSE 推给 WebView，**不落库**。
+
+**决定不持久化事件内容**：会话文件已是事实来源，再存一份会造成双写、隐私面扩大、库体积膨胀。数据库只存游标与统计（见 `DATA-MODEL.md`）。
+
+## 5 写入流程
+
+### 5.1 三级降级
+
+```
+用户输入 → 主进程
+   │
+   ├─ L1 UIA 插件可用？ → write（超时 10s）
+   │       └─ 失败 → 记 adapter_runs，降 L2
+   │
+   ├─ L2 CDP（仅当用户显式开启）→ 注入 → 失败降 L3
+   │
+   └─ L3 剪贴板 → 写剪贴板 + 提示「请手动粘贴」
+```
+
+**CDP 默认关闭**（ADR-012）。开启前展示风险说明，每次会话重新确认。
+
+### 5.2 写入幂等
+
+`write` **不得自动重试**——重试造成重复发送。失败即降级，由用户决定是否重发。
+
+### 5.3 发送确认
+
+插件返回成功的前提是**输入框已清空**。文本仍在框内视为未提交，返回 `ADAPTER_WRITE_FAILED`。
+
+## 6 插件监督
+
+| 场景 | 行为 |
 | --- | --- |
-| core | 返回 `Result.fail(code)`，不构造用户文案 |
-| cli | 按码映射退出码（0 成功 / 1 业务错 / 2 用法错 / 3 内部错），文案走 i18n 表 |
-| server | 按码映射 HTTP 状态（见 API.md），响应体固定 `{error:{code,message,detail}}` |
+| 首次写入 | 懒加载 spawn，probe 握手（超时 5s） |
+| `protocol != 1` | 拒绝加载，标记需更新 |
+| `available = false` | 标记不可用，不重试（等下次会话） |
+| 单次调用超时 | 终止进程，标记 `ADAPTER_TIMEOUT` |
+| 进程崩溃 | 指数退避重启（1s/2s/4s），连续 3 次失败禁用 |
+| 主进程退出 | shutdown → 3s → SIGTERM → 3s → SIGKILL |
 
-只有两类可以抛：编程错误（断言失败）与不可恢复的 IO 错误（磁盘满），二者都归档到 `BATON_E_INTERNAL`。
+**插件必须无状态**：主进程重启后能重新 spawn 恢复。
 
-## 7 可观测性
+## 7 进程模型
+
+| 形态 | 进程 | 数据库 |
+| --- | --- | --- |
+| 开发（`baton serve`） | Node + 浏览器 | 主进程独占 |
+| 桌面（Tauri） | Rust 壳 + Node sidecar + N 个插件 + WebView | sidecar 独占 |
+| CLI | Node 单进程 | 直接打开 |
+
+**并发写**：SQLite WAL + `busy_timeout=5000`，短事务。冲突返回 `BATON_E_DB_BUSY`，不自动重试。
+
+## 8 错误处理
+
+统一 `Result` 类型，三层映射（码 → CLI 退出码 / HTTP 状态），与 `../20-spec/API.md` §1.2 共用错误码表。
+
+**插件错误必须原样保留 `detail`**，否则诊断时分不清「应用没开」和「控件找不到」。
+
+## 9 可观测性
 
 | 项 | 方案 |
 | --- | --- |
-| 日志 | 结构化 JSONL，写入 `~/.baton/logs/<date>.jsonl`，字段：ts、level、event、code、dur_ms、ctx |
-| 级别 | `error` / `warn` / `info`（默认）/ `debug`（`BATON_LOG=debug`） |
-| 隐私 | 日志中禁止出现事实正文与会话原文，只记 id 与摘要长度 |
-| 指标 | 不引入 metrics 库。关键耗时（注入、解析、查询）以 `dur_ms` 记日志，需要时用 `baton doctor` 汇总 |
-| 诊断 | `baton doctor` 输出：db 大小与完整性、schema 版本、adapter 可用性、最近错误码计数、孤儿进程检查 |
+| 日志 | 结构化 JSONL → `~/.baton/logs/` |
+| 插件调用 | 全部落 `adapter_runs`，含耗时与错误 |
+| 隐私 | 日志不记消息正文、不记会话原文 |
+| 诊断 | `baton doctor`：插件可用性、游标有效性、库完整性 |
 
-## 8 边界（技术表述）
-
-以下四件事架构上明确不做，改动需 ADR：
+## 10 边界（不做的四件事）
 
 | 不做 | 原因 |
 | --- | --- |
-| spawn agent 进程、持有其 stdin | 会把 Baton 变成 launcher，PRD §3.1 定位失效（ADR-007） |
-| 调用任何模型 API | 事实提炼靠规则与人工确认，不引入推理成本与不可解释性 |
-| 修改业务代码 | 只写托管区块与 `.baton/` 目录，其余文件只读 |
-| 上传任何数据 | 含崩溃报告与匿名统计 |
+| spawn agent 进程、持其 stdin | 串行场景无收益，且与「不接管执行逻辑」冲突 |
+| 内嵌终端 / 渲染 TUI | 窄栏显示 TUI 会崩，且丢失结构化事件能力 |
+| 修改目标应用文件 | 含 `app.asar`、配置、数据库 |
+| 默认开启调试端口 | 未认证本地后门（ADR-012） |
 
-## 9 扩展点
-
-| 扩展点 | 接口 | 新增一个需要做什么 |
-| --- | --- | --- |
-| 新工具接入 | `Adapter` 五方法（见 API.md §4） | 实现接口 + 注册，不改 core |
-| 新事件源 | `StreamSource` | 提供会话文件定位与解析，映射到统一事件 |
-| 新 Artifact 格式 | `Deriver` | 实现派生器，注册到 core |
-| 新前端形态 | HTTP 契约 | 只要遵守 API.md，任意语言可实现 |
-
-## 10 已知技术债
-
-记录在案，避免遗忘：
+## 11 技术债（已知）
 
 | 债务 | 影响 | 计划 |
 | --- | --- | --- |
-| `node:sqlite` 为实验特性，启动有 ExperimentalWarning | 依赖项可能变更 API | 全部访问收敛在 `core/db/driver.ts`，保留 better-sqlite3 回退实现（ADR-008） |
-| dsh 的 zstd 无法按字节偏移增量读 | 大文件需整体解压 | 超过 5MB 时落解压缓存，M2 优化 |
-| Artifact 与 Board 可能不一致 | 手工改 Artifact 后 Board 不知情 | `baton verify` 检测（M2），暂只提示 |
-| 项目移动后会话目录失效 | 信息流定位失败 | 按 mtime 兜底扫描上一层目录，M2 优化 |
+| ~~UIA 在 Electron 上暴露不全~~ | **已验证可用（2026-12-07）**：全树唯一 EditControl，ValuePattern 可读可写，IsReadOnly=false | 已消解 |
+| 「一轮」聚合规则未经真实数据检验 | 面板可能混轮 | P0 验证 |
+| `node:sqlite` 实验特性 | API 可能变更 | 收敛在 `db/driver.ts` |
+| zstd 无法按字节偏移 | 大文件需整体解压 | 超 5MB 落解压缓存 |
+| 双语言构建链 | CI 复杂度上升 | Go 严格限 3 项能力 |

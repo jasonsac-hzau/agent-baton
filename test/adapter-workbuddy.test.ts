@@ -95,8 +95,10 @@ describe('记录类型分派', () => {
     assert.equal(expectDrop({ type: 'file-history-snapshot', timestamp: BASE_TS }), 'duplicate-of-write');
   });
 
-  test('助手消息丢弃（与 reasoning 重复）', () => {
-    assert.equal(expectDrop(messageRecord('assistant', '这是一段回复')), 'assistant-message-duplicate');
+  test('助手消息映射为 reply，摘要取首句', () => {
+    const event = expectEvent(messageRecord('assistant', '这是一段回复。后面还有更多内容。'));
+    assert.equal(event.kind, 'reply');
+    assert.equal(event.summary, '这是一段回复');
   });
 
   test('会话元数据丢弃', () => {
