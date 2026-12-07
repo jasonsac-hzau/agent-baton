@@ -17,6 +17,8 @@ export interface StreamEvent {
   readonly ref: string;
   readonly agent: string;
   readonly session: string;
+  /** 仅 reply 携带：助手回复全文。其余类型为空，避免传输膨胀 */
+  readonly content?: string | undefined;
 }
 
 export interface StreamPage {

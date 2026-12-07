@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Baton 控制台</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header class="topbar">
+  <span class="brand">Baton</span>
+  <select id="agent" class="agent-select" aria-label="目标工具">
+    <option value="workbuddy">WorkBuddy</option>
+    <option value="dsh" disabled>dsh（未接入）</option>
+  </select>
+  <span class="meta" id="meta">加载中…</span>
+  <button id="refresh" class="ghost" type="button">刷新</button>
+</header>
+<main class="layout">
+  <section class="list" id="list" aria-label="轮次列表"></section>
+  <section class="detail" id="detail" aria-label="轮次详情">
+    <p class="empty">选择左侧任一轮查看详情</p>
+  </section>
+</main>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

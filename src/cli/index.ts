@@ -4,6 +4,7 @@ import { runConfirm } from './commands/confirm.js';
 import { runInit } from './commands/init.js';
 import { runList } from './commands/list.js';
 import { runRetract } from './commands/retract.js';
+import { runServe } from './commands/serve.js';
 import { runStream } from './commands/stream.js';
 
 const USAGE = `baton — 跨 CLI 工具的项目事实同步层
@@ -15,6 +16,7 @@ const USAGE = `baton — 跨 CLI 工具的项目事实同步层
   baton confirm <id>                    确认候选事实
   baton retract <id> [--reason "<原因>"] 撤销事实
   baton stream [--stats] [--limit 50]    查看工具会话的信息流
+  baton serve [--port 7788]             启动本地控制台
 
 add 选项：
   --kind   约束|决策|接口|结构|陷阱      默认 约束
@@ -62,6 +64,8 @@ async function main(argv: readonly string[]): Promise<number> {
       return runRetract(rest, cwd);
     case 'stream':
       return runStream(rest, cwd);
+    case 'serve':
+      return runServe(rest, cwd);
     default:
       process.stderr.write(`未知命令：${command}\n\n${USAGE}`);
       return 2;

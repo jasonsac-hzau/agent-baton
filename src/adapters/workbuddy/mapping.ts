@@ -251,7 +251,9 @@ function mapMessage(
   }
   if (role === 'assistant') {
     const firstSentence = cleaned.split(/[。；\n]/u)[0] ?? cleaned;
-    return makeEvent(ctx, 'reply', ts, empty, clean(firstSentence, 60), ref);
+    const outcome = makeEvent(ctx, 'reply', ts, empty, clean(firstSentence, 60), ref);
+    if (outcome.kind !== 'event') return outcome;
+    return { kind: 'event', event: { ...outcome.event, content: cleaned } };
   }
   return { kind: 'drop', reason: `unknown-role:${role}` };
 }

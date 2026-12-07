@@ -1,0 +1,173 @@
+const KIND_LABEL = {
+  mod: '修改', cmd: '命令', read: '读取', dec: '决策',
+  ask: '提问', reply: '回复', fact: '事实',
+};
+
+const params = new URLSearchParams(location.search);
+const urlToken = params.get('token');
+if (urlToken) sessionStorage.setItem('baton-token', urlToken);
+
+const state = {
+  agent: 'workbuddy',
+  turns: [],
+  total: 0,
+  selected: null,
+  detailId: null,
+  error: '',
+  updatedAt: '',
+};
+
+const el = {
+  agent: document.getElementById('agent'),
+  meta: document.getElementById('meta'),
+  refresh: document.getElementById('refresh'),
+  list: document.getElementById('list'),
+  detail: document.getElementById('detail'),
+};
+
+function authToken() {
+  return sessionStorage.getItem('baton-token') || '';
+}
+
+function esc(value) {
+  return String(value).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
+function fmtTime(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '--:--';
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+async function load() {
+  try {
+    const detail = state.detailId ? `&detail=${encodeURIComponent(state.detailId)}` : '';
+    const res = await fetch(`/api/v1/turns?agent=${state.agent}&limit=30${detail}`, {
+      headers: { Authorization: `Bearer ${authToken()}` },
+    });
+    if (res.status === 401) {
+      state.error = 'token 失效，请用控制台打印的完整地址重新打开';
+      render();
+      return;
+    }
+    const data = await res.json();
+    if (!res.ok) {
+      state.error = data?.error?.message || `请求失败（${res.status}）`;
+      render();
+      return;
+    }
+    state.error = '';
+    state.turns = data.turns || [];
+    state.total = data.total || 0;
+    state.updatedAt = data.updatedAt || '';
+    if (state.selected === null && state.turns.length > 0) {
+      state.selected = state.turns[state.turns.length - 1].id;
+      state.detailId = state.selected;
+      void load();
+      return;
+    }
+    render();
+  } catch (err) {
+    state.error = `连接失败：${err instanceof Error ? err.message : '未知错误'}`;
+    render();
+  }
+}
+
+function badges(turn) {
+  const parts = [];
+  if (turn.fileCount > 0) parts.push(`${turn.fileCount} 文件`);
+  if (turn.toolCalls > turn.fileCount) parts.push(`${turn.toolCalls} 操作`);
+  if (turn.failures > 0) parts.push(`<span class="badge-fail">${turn.failures} 失败</span>`);
+  return parts.join(' · ') || '仅对话';
+}
+
+function renderList() {
+  if (state.turns.length === 0) {
+    el.list.innerHTML = '<p class="empty" style="padding:14px">暂无轮次数据</p>';
+    return;
+  }
+  el.list.innerHTML = state.turns
+    .map((t) => `
+      <div class="turn ${t.id === state.selected ? 'on' : ''}" data-id="${esc(t.id)}">
+        <div class="turn-top">
+          <span class="turn-time">${fmtTime(t.startedAt)}</span>
+          <span class="turn-badges">${badges(t)}</span>
+        </div>
+        <p class="turn-input">${esc(t.userInput.summary || '（无文本）')}</p>
+      </div>`)
+    .join('');
+}
+
+function renderStep(step) {
+  const label = KIND_LABEL[step.kind] || step.kind;
+  const full = step.kind === 'reply' && step.content ? step.content : '';
+  const body = full
+    ? `<div class="bubble reply step-full">${esc(full)}</div>`
+    : `<div class="step-target">${esc(step.target || '')}</div>
+       <div class="step-summary">${esc(step.summary || '')}</div>`;
+  return `
+    <li class="step ${esc(step.kind)}">
+      <span class="step-kind">${esc(label)}</span>
+      <span class="step-body">${body}</span>
+    </li>`;
+}
+
+function renderDetail() {
+  const turn = state.turns.find((t) => t.id === state.selected);
+  if (!turn) {
+    el.detail.innerHTML = '<p class="empty">选择左侧任一轮查看详情</p>';
+    return;
+  }
+  const steps = turn.steps.map(renderStep).join('');
+  el.detail.innerHTML = `
+    <div class="block">
+      <div class="block-label">用户输入 · ${fmtTime(turn.startedAt)}</div>
+      <div class="bubble user">${esc(turn.userInput.summary || '（无文本）')}</div>
+    </div>
+    <div class="block">
+      <div class="block-label">过程 · ${turn.steps.length} 步</div>
+      ${steps ? `<ul class="steps">${steps}</ul>` : '<p class="empty">这一轮没有记录到过程</p>'}
+    </div>
+    <div class="stats">
+      <span>文件 ${turn.fileCount}</span>
+      <span>操作 ${turn.toolCalls}</span>
+      <span>失败 ${turn.failures}</span>
+      <span>会话 ${esc(turn.sessionId.slice(0, 8))}</span>
+    </div>`;
+}
+
+function render() {
+  el.meta.textContent = state.error
+    ? '出错了'
+    : `${state.total} 轮 · 更新于 ${fmtTime(state.updatedAt || new Date().toISOString())}`;
+  if (state.error) {
+    el.detail.innerHTML = `<div class="error">${esc(state.error)}</div>`;
+    el.list.innerHTML = '';
+    return;
+  }
+  renderList();
+  renderDetail();
+}
+
+el.list.addEventListener('click', (event) => {
+  const node = event.target.closest('.turn');
+  if (!node) return;
+  state.selected = node.dataset.id;
+  state.detailId = state.selected;
+  renderList();
+  renderDetail();
+  void load();
+});
+
+el.refresh.addEventListener('click', () => { void load(); });
+
+el.agent.addEventListener('change', () => {
+  state.agent = el.agent.value;
+  state.selected = null;
+  void load();
+});
+
+void load();
+setInterval(() => { void load(); }, 3000);
