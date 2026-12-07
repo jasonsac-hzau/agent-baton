@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { createToken, isAuthorized, isHostAllowed } from './auth.js';
 import { collectTurns } from './data.js';
+import { scoreAgents, type AgentStats } from '../domain/route.js';
 import { HTTP_STATUS, type ErrorCode } from '../shared/codes.js';
 import { runTask, status as cliStatus } from '../adapters/codebuddy-cli/index.js';
 import type { UiaAdapter } from './plugin.js';
@@ -192,6 +193,44 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         const code = failure.code ?? 'BATON_E_ADAPTER_UNAVAILABLE';
         sendError(res, HTTP_STATUS[code as ErrorCode] ?? 503, code, failure.message ?? '适配器调用失败', failure.detail);
       }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/route') {
+      const task = url.searchParams.get('task') ?? '';
+      const agents = ['workbuddy', 'dsh'];
+      const stats: AgentStats[] = [];
+      const skipped: Array<{ agent: string; reason: string }> = [];
+
+      for (const agent of agents) {
+        const collected = await collectTurns(options.projectRoot, { agent, limit: 400 });
+        if (!collected.ok) {
+          skipped.push({ agent, reason: collected.error.message });
+          continue;
+        }
+        const turns = collected.data.turns;
+        let steps = 0;
+        let files = 0;
+        let failures = 0;
+        let replies = 0;
+        for (const turn of turns) {
+          steps += turn.steps.length;
+          files += turn.fileCount;
+          failures += turn.failures;
+          replies += turn.steps.filter((step) => step.kind === 'reply').length;
+        }
+        stats.push({ agent, turns: turns.length, steps, files, failures, replies });
+      }
+
+      const scores = scoreAgents(stats, task);
+      sendJson(res, 200, {
+        ok: true,
+        task,
+        recommendation: scores[0]?.agent ?? null,
+        scores,
+        skipped,
+        note: '基于本地历史会话的启发式打分，样本不足时仅供参考',
+      });
       return;
     }
 

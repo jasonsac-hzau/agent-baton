@@ -27,6 +27,7 @@ const el = {
   send: document.getElementById('send'),
   meta: document.getElementById('meta'),
   refresh: document.getElementById('refresh'),
+  route: document.getElementById('route'),
   list: document.getElementById('list'),
   detail: document.getElementById('detail'),
 };
@@ -310,6 +311,37 @@ el.msg.addEventListener('keydown', (event) => {
   }
 });
 
+async function showRoute() {
+  const task = el.msg.value.trim();
+  const res = await fetch(`/api/v1/route?task=${encodeURIComponent(task)}`, {
+    headers: { Authorization: `Bearer ${authToken()}` },
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    state.error = data?.error?.message || `推荐失败（${res.status}）`;
+    render();
+    return;
+  }
+  const lines = [];
+  lines.push(data.recommendation ? `推荐：${data.recommendation}` : '数据不足，暂无推荐');
+  for (const s of data.scores || []) {
+    lines.push(`${s.agent} — ${s.score} 分`);
+    for (const reason of s.reasons || []) lines.push(`  · ${reason}`);
+  }
+  for (const skip of data.skipped || []) lines.push(`跳过 ${skip.agent}：${skip.reason}`);
+  lines.push('', data.note || '');
+  state.dispatchResult = {
+    reply: lines.join('\n'),
+    sessionId: task.length > 0 ? `task=${task.slice(0, 20)}` : '未指定任务描述',
+    usage: null,
+    durationMs: 0,
+  };
+  state.error = '';
+  render();
+  setNotice('已生成推荐');
+}
+
+el.route.addEventListener('click', () => { void showRoute(); });
 el.refresh.addEventListener('click', () => { void load(); });
 
 el.agent.addEventListener('change', () => {

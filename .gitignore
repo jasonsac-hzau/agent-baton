@@ -4,3 +4,6 @@ dist/
 *.log
 .DS_Store
 output/
+
+# Tauri 构建产物
+apps/desktop/target/

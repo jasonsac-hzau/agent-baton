@@ -195,6 +195,7 @@ data: {"id":"01JC...","status":"active","updatedAt":"..."}
 | GET | `/health` | 否 | `{ ok, version }` |
 | GET | `/turns?agent=&limit=&detail=` | 是 | 按轮返回会话内容；`detail` 指定的轮带 `reply` 全文 |
 | POST | `/dispatch` | 是 | 用 CodeBuddy CLI 起独立会话执行任务，返回回复与用量 |
+| GET | `/route?task=` | 是 | 按历史表现给出工具推荐与依据 |
 | POST | `/send` | 是 | 把文本送到目标工具，**按适配器能力降级** |
 
 `/send` 请求体与响应：
@@ -230,6 +231,23 @@ data: {"id":"01JC...","status":"active","updatedAt":"..."}
 ```
 
 **约束**：`taskId` 相同的调用共享会话上下文；并发调用必须用不同 `taskId`（实测共用会导致上下文串扰）。`allowTools: true` 会放开文件与命令权限，属高风险选项，前端不得默认开启。
+
+`/route` 响应：
+
+```jsonc
+{
+  "ok": true,
+  "recommendation": "workbuddy",
+  "scores": [
+    { "agent": "workbuddy", "score": 63,
+      "reasons": ["71 轮 / 820 步，每轮改 2.01 个文件", "失败率 2.7%"] }
+  ],
+  "skipped": [{ "agent": "dsh", "reason": "未找到该项目在 dsh 下的会话" }],
+  "note": "基于本地历史会话的启发式打分，样本不足时仅供参考"
+}
+```
+
+**契约**：`scores` 必须带 `reasons`，且 `reasons` 内含具体数字；数据不足时要显式写「样本偏少」，不得只给分数。
 
 `/health` 的 `dispatch` 字段用于前端判断是否显示派发入口：
 

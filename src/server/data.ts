@@ -1,6 +1,7 @@
 import { findLatestSession } from '../adapters/workbuddy/locator.js';
 import { finalizeEvents } from '../adapters/workbuddy/parser.js';
 import { readSessionIncremental } from './session-cache.js';
+import { watchDsh } from '../adapters/dsh/parser.js';
 import { aggregateTurns, recentTurns, type Turn } from '../domain/turns.js';
 import { fail, ok, type Result } from '../domain/result.js';
 import { ERROR_CODES } from '../shared/codes.js';
@@ -21,7 +22,7 @@ export interface TurnsPayload {
   readonly updatedAt: string;
 }
 
-const SUPPORTED = new Set(['workbuddy']);
+const SUPPORTED = new Set(['workbuddy', 'dsh']);
 
 export async function collectTurns(
   rootPath: string,
@@ -35,20 +36,10 @@ export async function collectTurns(
     );
   }
 
-  const latest = findLatestSession(rootPath);
-  if (latest === null) {
-    return fail(ERROR_CODES.STREAM_UNREADABLE, '未找到该项目在该工具的会话文件', { rootPath });
-  }
+  const loaded = await loadEvents(rootPath, options.agent);
+  if (!loaded.ok) return loaded;
 
-  // 增量读取：未变化时零解析成本，新增行只解析新增部分
-  const { state } = await readSessionIncremental(latest.path, {
-    rootPath,
-    agent: 'workbuddy',
-    session: latest.sessionId,
-  });
-  const events = finalizeEvents(state);
-
-  const all = aggregateTurns(events);
+  const all = aggregateTurns(loaded.data.events);
   const turns = recentTurns(all, options.limit);
   const withContent = turns.map((turn) =>
     turn.id === options.detailTurnId
@@ -65,10 +56,44 @@ export async function collectTurns(
 
   return ok({
     agent: options.agent,
-    session: latest.sessionId,
-    sessionPath: latest.path,
+    session: loaded.data.session,
+    sessionPath: loaded.data.sessionPath,
     turns: withContent,
     total: all.length,
     updatedAt: new Date().toISOString(),
+  });
+}
+
+interface LoadedEvents {
+  readonly events: readonly import('../shared/event.js').StreamEvent[];
+  readonly session: string;
+  readonly sessionPath: string;
+}
+
+/** 按 agent 分派到各自的读取实现；两者都做增量，未变化时零解析 */
+async function loadEvents(rootPath: string, agent: string): Promise<Result<LoadedEvents>> {
+  if (agent === 'dsh') {
+    const dsh = await watchDsh(rootPath);
+    if (!dsh.ok) return dsh;
+    return ok({
+      events: dsh.data.events,
+      session: dsh.data.sessionId,
+      sessionPath: dsh.data.sessionPath,
+    });
+  }
+
+  const latest = findLatestSession(rootPath);
+  if (latest === null) {
+    return fail(ERROR_CODES.STREAM_UNREADABLE, '未找到该项目在该工具的会话文件', { rootPath });
+  }
+  const { state } = await readSessionIncremental(latest.path, {
+    rootPath,
+    agent,
+    session: latest.sessionId,
+  });
+  return ok({
+    events: finalizeEvents(state),
+    session: latest.sessionId,
+    sessionPath: latest.path,
   });
 }

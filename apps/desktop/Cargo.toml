@@ -1,0 +1,18 @@
+[package]
+name = "baton-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Baton 桌面壳：托管本地控制台并常驻托盘"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
