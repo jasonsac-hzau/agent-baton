@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { createToken, isAuthorized, isHostAllowed } from './auth.js';
 import { collectTurns } from './data.js';
+import { HTTP_STATUS, type ErrorCode } from '../shared/codes.js';
 import type { UiaAdapter } from './plugin.js';
 
 export interface ServerOptions {
@@ -53,8 +54,16 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
-function sendError(res: ServerResponse, status: number, code: string, message: string): void {
-  sendJson(res, status, { error: { code, message } });
+function sendError(
+  res: ServerResponse,
+  status: number,
+  code: string,
+  message: string,
+  detail?: unknown,
+): void {
+  const error: Record<string, unknown> = { code, message };
+  if (detail !== undefined) error.detail = detail;
+  sendJson(res, status, { error });
 }
 
 /** 解析并防路径穿越：结果必须落在 uiDir 之内 */
@@ -135,12 +144,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         sendJson(res, 200, { ok: true, submitted: out.submitted, chars: out.chars });
       } catch (error) {
         const failure = error as { code?: string; message?: string; detail?: unknown };
-        sendError(
-          res,
-          503,
-          failure.code ?? 'BATON_E_ADAPTER_UNAVAILABLE',
-          failure.message ?? '适配器调用失败',
-        );
+        const code = failure.code ?? 'BATON_E_ADAPTER_UNAVAILABLE';
+        sendError(res, HTTP_STATUS[code as ErrorCode] ?? 503, code, failure.message ?? '适配器调用失败', failure.detail);
       }
       return;
     }

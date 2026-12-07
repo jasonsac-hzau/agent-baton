@@ -76,14 +76,28 @@
   "result": {
     "available": true,
     "protocol": 1,
-    "version": "0.1.0",
+    "version": "0.2.0",
     "capabilities": { "write": true, "focus": true },
-    "targetWindow": "WorkBuddy"
+    "targetWindow": "WorkBuddy",
+    "composer": { "left": 313, "top": 877, "width": 740, "height": 64 },
+    "detail": { "windows": 1, "documents": ["Baton 控制台", "WorkBuddy"], "edits": 48, "excluded": 1 }
   }
 }
 ```
 
-`protocol` 必须等于 `1`，否则主进程拒绝加载并返回 `ADAPTER_PROTOCOL` 错误。
+`composer` 是定位到的输入框屏幕坐标，`detail` 是定位过程的诊断信息（窗口数、文档名、编辑控件数、被排除数）。**`detail` 必须始终返回**——面板定位失败时它是唯一能远程判断原因的东西。
+
+**`protocol` 必须等于 `1`**，否则主进程拒绝加载并返回 `ADAPTER_PROTOCOL` 错误。
+
+### 4.1.1 目标定位规则（Windows UIA 参考实现）
+
+Electron 应用的控件树有三类坑，插件必须按顺序处理：
+
+1. **同名窗口**：浏览器标签页标题也可能含目标应用名（如「WorkBuddy - … - Google Chrome」）。**先按进程可执行文件名匹配**（`WorkBuddy-app.exe`），窗口名只作兜底。
+2. **自引用**：WorkBuddy 内嵌的预览面板会渲染 Baton 控制台，它本身也是一个 `DocumentControl`，里面有我们自己的输入框。**必须按文档名排除**（`Baton 控制台`），否则会定位到自己的界面。
+3. **多输入框**：页面里可见 `EditControl` 可达数十个（搜索框、设置项）。按 **宽度 ≥ 400、高度 ≥ 40、非 offscreen、面积最大** 筛选——对话输入框通常是面积最大的那个。
+
+树是懒构建的，首次查询可能为空，`probe` 需重试 3 次（间隔 0.35s）。
 
 ### 4.2 `write`
 
@@ -100,9 +114,10 @@
 约束：
 
 1. `text` 最大 32 KB，超限返回 `ADAPTER_WRITE_FAILED`。
-2. `submit=true` 时插件负责触发发送（点按钮或回车），并**确认输入框已清空**后才返回成功。
-3. 写入失败**不得重试**——重试会导致重复发送。由主进程决定是否提示用户。
-4. 插件不得修改除输入框以外的任何 UI 状态。
+2. `submit=true` 时插件负责触发发送（点按钮或回车），并**确认输入框不再是刚写入的文本**后才返回成功；空输入框可能返回占位文案，不能用「等于空串」判断。
+3. **提交前必须把目标窗口切到前台并校验前台进程**。`SendKeys` 是全局按键，前台若不是目标应用，按键会落到别的窗口——在 Baton 自身场景里，那等于把回车打进控制台的输入框，触发递归发送。校验不通时直接返回 `ADAPTER_WRITE_FAILED`，不盲目按键。
+4. 写入失败**不得重试**——重试会导致重复发送。由主进程决定是否提示用户。
+5. 插件不得修改除输入框以外的任何 UI 状态。
 
 ### 4.3 `shutdown`
 
@@ -141,8 +156,8 @@
 | 插件错误码 | 含义 | 主进程映射 |
 | --- | --- | --- |
 | `ADAPTER_UNAVAILABLE` | 目标应用未运行 | `BATON_E_ADAPTER_UNAVAILABLE` |
-| `ADAPTER_TARGET_NOT_FOUND` | 找不到输入控件 | `BATON_E_ADAPTER_UNAVAILABLE`（附 detail） |
-| `ADAPTER_WRITE_FAILED` | 写入失败 | `BATON_E_INTERNAL` |
+| `ADAPTER_TARGET_NOT_FOUND` | 找不到输入控件 | `BATON_E_ADAPTER_TARGET`（附 detail） |
+| `ADAPTER_WRITE_FAILED` | 写入或提交失败 | `BATON_E_ADAPTER_WRITE`（附 detail） |
 | `ADAPTER_TIMEOUT` | 操作超时 | `BATON_E_ADAPTER_UNAVAILABLE` |
 | `ADAPTER_PROTOCOL` | 协议版本不匹配 | `BATON_E_ADAPTER_PROTOCOL` |
 | `ADAPTER_BAD_REQUEST` | 参数不合法 | `BATON_E_USAGE` |

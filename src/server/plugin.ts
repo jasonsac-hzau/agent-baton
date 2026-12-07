@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface, type Interface } from 'node:readline';
+import type { ErrorCode } from '../shared/codes.js';
 import type { Failure } from '../domain/result.js';
 
 export interface PluginResult {
@@ -16,6 +17,14 @@ interface Pending {
 
 const CALL_TIMEOUT_MS = 10_000;
 const PROBE_TIMEOUT_MS = 5_000;
+
+/** 适配器错误码 → 领域错误码。适配器是独立进程，不能让它决定 HTTP 语义。 */
+const ADAPTER_CODE_MAP: Record<string, ErrorCode> = {
+  ADAPTER_UNAVAILABLE: 'BATON_E_ADAPTER_UNAVAILABLE',
+  ADAPTER_TARGET_NOT_FOUND: 'BATON_E_ADAPTER_TARGET',
+  ADAPTER_WRITE_FAILED: 'BATON_E_ADAPTER_WRITE',
+  ADAPTER_BAD_REQUEST: 'BATON_E_USAGE',
+};
 
 /**
  * UIA 适配器进程管理。协议见 docs/20-spec/ADAPTER-PROTOCOL.md：
@@ -49,10 +58,11 @@ export class UiaAdapter {
     if (msg.ok === true) pending.resolve(msg.result);
     else {
       const error = (msg.error ?? {}) as { code?: string; message?: string; detail?: unknown };
+      const adapterCode = error.code ?? '';
       pending.reject({
-        code: 'BATON_E_INTERNAL',
+        code: ADAPTER_CODE_MAP[adapterCode] ?? 'BATON_E_INTERNAL',
         message: error.message ?? '适配器返回失败',
-        detail: { adapterCode: error.code, ...(error.detail === undefined ? {} : { detail: error.detail }) },
+        detail: { adapterCode, ...(error.detail === undefined ? {} : { diagnostic: error.detail }) },
       });
     }
   }

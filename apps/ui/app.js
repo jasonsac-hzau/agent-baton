@@ -181,7 +181,10 @@ async function sendMessage() {
     });
     const data = await res.json();
     if (!res.ok) {
-      state.error = data?.error?.message || `发送失败（${res.status}）`;
+      const e = data?.error;
+      state.error = e
+        ? `${e.message || '发送失败'}${e.code ? `（${e.code}）` : ''}`
+        : `发送失败（${res.status}）`;
       render();
       return;
     }

@@ -54,6 +54,8 @@
 | `BATON_E_DB_CORRUPT` | 500 | 3 | 数据库损坏或 schema 版本无法识别 |
 | `BATON_E_ADAPTER_UNAVAILABLE` | 503 | 1 | 目标工具不可用或未接入 |
 | `BATON_E_ADAPTER_PROTOCOL` | 500 | 3 | Adapter 协议版本与核心不匹配 |
+| `BATON_E_ADAPTER_TARGET` | 409 | 1 | 目标窗口在运行，但找不到对话输入框 |
+| `BATON_E_ADAPTER_WRITE` | 502 | 1 | 已定位输入框但写入或提交失败 |
 | `BATON_E_STREAM_UNREADABLE` | 422 | 1 | 会话文件缺失或格式不符 |
 | `BATON_E_STREAM_CURSOR_STALE` | 409 | 1 | 游标对应文件已被替换 |
 | `BATON_E_INTERNAL` | 500 | 3 | 未分类内部错误 |
