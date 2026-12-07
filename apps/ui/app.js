@@ -23,7 +23,6 @@ const state = {
 const el = {
   agent: document.getElementById('agent'),
   msg: document.getElementById('msg'),
-  dispatch: document.getElementById('dispatch'),
   send: document.getElementById('send'),
   meta: document.getElementById('meta'),
   refresh: document.getElementById('refresh'),
@@ -221,6 +220,10 @@ el.list.addEventListener('click', (event) => {
   void load();
 });
 
+/**
+ * CLI 派发已暂时废弃（ADR-020）。保留实现以便按需恢复：
+ * 服务端 /dispatch 默认返回 410，需 BATON_ENABLE_DISPATCH=1 才放行。
+ */
 async function dispatchTask(text) {
   const res = await fetch('/api/v1/dispatch', {
     method: 'POST',
@@ -254,10 +257,6 @@ async function sendMessage() {
   el.send.disabled = true;
   el.send.textContent = '发送中';
   try {
-    if (el.dispatch.checked) {
-      await dispatchTask(text);
-      return;
-    }
     const res = await fetch('/api/v1/send', {
       method: 'POST',
       headers: {

@@ -9,6 +9,7 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "Baton",
         "width": 1280,
         "height": 860,
