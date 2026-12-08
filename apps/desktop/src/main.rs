@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,7 +19,22 @@ const AUTO_PORT: &str = "0";
 /// sidecar 就绪时打印的机器可读行，格式由 `serve.ts` 保证
 const READY_PREFIX: &str = "BATON_READY port=";
 
-struct Sidecar(Mutex<Option<Child>>);
+/// 壳没有控制台，问题只能落盘；路径固定，便于用户回报时直接取用
+fn log_line(message: &str) {
+    use std::io::Write;
+    eprintln!("[baton] {message}");
+    let path = std::env::temp_dir().join("baton-shell.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
+/// 托盘常驻需要两件事：关窗只隐藏、退出要走显式路径（托盘菜单「退出」）
+struct Shell {
+    sidecar: Mutex<Option<Child>>,
+    /// 托盘「退出」置为 true，否则 ExitRequested 会被拦下，进程不退出
+    quitting: AtomicBool,
+}
 
 fn project_root() -> std::path::PathBuf {
     if let Ok(root) = std::env::var("BATON_ROOT") {
@@ -42,8 +58,9 @@ fn make_token() -> String {
 fn spawn_server(token: &str) -> Option<Child> {
     let root = project_root();
     let script = root.join("bin").join("baton.mjs");
+    log_line(&format!("root={} script={} exists={}", root.display(), script.display(), script.exists()));
     if !script.exists() {
-        eprintln!("[baton] 未找到 sidecar: {}", script.display());
+        log_line("sidecar 不存在，跳过启动");
         return None;
     }
     Command::new("node")
@@ -54,9 +71,15 @@ fn spawn_server(token: &str) -> Option<Child> {
         .current_dir(&root)
         .env("BATON_TOKEN", token)
         .env("BATON_ENABLE_DISPATCH", "0")
+        // 壳被强杀时 sidecar 会变孤儿，serve 侧据此自行退出
+        .env("BATON_PARENT_PID", std::process::id().to_string())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|error| eprintln!("[baton] sidecar 启动失败: {error}"))
+        .map_err(|error| log_line(&format!("sidecar 启动失败: {error}")))
+        .map(|child| {
+            log_line(&format!("sidecar 已启动 pid={}", child.id()));
+            child
+        })
         .ok()
 }
 
@@ -64,7 +87,7 @@ fn spawn_server(token: &str) -> Option<Child> {
 /// 不能用「端口能连上」判断就绪——那个端口可能属于另一个实例，token 对不上就是 401。
 fn navigate_when_ready(app: tauri::AppHandle, stdout: Option<std::process::ChildStdout>, token: String) {
     let Some(out) = stdout else {
-        eprintln!("[baton] 无法读取 sidecar 输出，跳过自动导航");
+        log_line("无法读取 sidecar 输出，跳过自动导航");
         return;
     };
     std::thread::spawn(move || {
@@ -73,21 +96,22 @@ fn navigate_when_ready(app: tauri::AppHandle, stdout: Option<std::process::Child
                 continue;
             };
             let Ok(port) = raw.parse::<u16>() else {
-                eprintln!("[baton] 端口解析失败: {raw}");
+                log_line(&format!("端口解析失败: {raw}"));
                 return;
             };
+            log_line(&format!("sidecar 就绪，端口 {port}"));
             if let Some(window) = app.get_webview_window("main") {
                 let url = format!("http://127.0.0.1:{port}/?token={token}");
                 match url.parse() {
                     Ok(parsed) => {
                         let _ = window.navigate(parsed);
                     }
-                    Err(error) => eprintln!("[baton] 地址无效: {error}"),
+                    Err(error) => log_line(&format!("地址无效: {error}")),
                 }
             }
             return;
         }
-        eprintln!("[baton] sidecar 未就绪即退出，请检查 Node 是否可用");
+        log_line("sidecar 未就绪即退出，请检查 Node 是否可用");
     });
 }
 
@@ -127,7 +151,12 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                     let _ = window.hide();
                 }
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                if let Some(state) = app.try_state::<Shell>() {
+                    state.quitting.store(true, Ordering::SeqCst);
+                }
+                app.exit(0);
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -152,16 +181,28 @@ fn register_shortcut(app: &tauri::AppHandle) -> tauri::Result<()> {
     // Ctrl+Shift+B：唤出/隐藏。快捷键可能被其它应用占用，失败只告警、不阻断启动
     let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyB);
     if let Err(error) = app.global_shortcut().register(shortcut) {
-        eprintln!("[baton] 全局快捷键注册失败（可能被占用）: {error}");
+        log_line(&format!("全局快捷键注册失败（可能被占用）: {error}"));
     }
     Ok(())
 }
 
 fn main() {
+    log_line("shell 进程启动");
     let token = make_token();
     let nav_token = token.clone();
 
+    // 先起服务再建窗口：GUI 初始化失败也不该拖累数据服务，且日志能立刻落盘
+    let mut child = spawn_server(&token);
+    let stdout = child.as_mut().and_then(|process| process.stdout.take());
+
     let app = tauri::Builder::default()
+        // 关窗不退出：拦下 CloseRequested 改为隐藏，托盘图标与 sidecar 都保留
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -171,28 +212,49 @@ fn main() {
                 })
                 .build(),
         )
-        .setup(move |app| {
-            let handle = app.handle().clone();
-            let mut child = spawn_server(&token);
-            let stdout = child.as_mut().and_then(|process| process.stdout.take());
-            app.manage(Sidecar(Mutex::new(child)));
-            build_tray(&handle)?;
-            register_shortcut(&handle)?;
-            navigate_when_ready(handle, stdout, nav_token.clone());
-            Ok(())
-        })
         .build(tauri::generate_context!())
         .expect("Baton 桌面壳启动失败");
 
-    app.run(|app, event| {
-        if let RunEvent::ExitRequested { .. } | RunEvent::Exit = event {
-            if let Some(state) = app.try_state::<Sidecar>() {
-                if let Ok(mut guard) = state.0.lock() {
+    log_line("build 完成");
+
+    // 不依赖 Tauri 的 setup 回调：实测它在本机未被调用，托盘与导航因此全部失效。
+    // build 之后 AppHandle 已可用，直接初始化即可。
+    let handle = app.handle().clone();
+    app.manage(Shell {
+        sidecar: Mutex::new(child),
+        quitting: AtomicBool::new(false),
+    });
+    match build_tray(&handle) {
+        Ok(()) => log_line("托盘已创建"),
+        Err(error) => log_line(&format!("托盘创建失败: {error}")),
+    }
+    if let Err(error) = register_shortcut(&handle) {
+        log_line(&format!("快捷键注册失败: {error}"));
+    }
+    navigate_when_ready(handle, stdout, nav_token);
+
+    log_line("进入事件循环");
+    app.run(|app, event| match event {
+        // 没有显式退出意图时一律拦下：否则关掉最后一个窗口进程就结束了，托盘跟着消失
+        RunEvent::ExitRequested { api, .. } => {
+            let quitting = app
+                .try_state::<Shell>()
+                .map(|state| state.quitting.load(Ordering::SeqCst))
+                .unwrap_or(false);
+            if !quitting {
+                api.prevent_exit();
+            }
+        }
+        // 真正退出时才回收 sidecar，避免留下孤儿 node 进程
+        RunEvent::Exit => {
+            if let Some(state) = app.try_state::<Shell>() {
+                if let Ok(mut guard) = state.sidecar.lock() {
                     if let Some(child) = guard.as_mut() {
                         let _ = child.kill();
                     }
                 }
             }
         }
+        _ => {}
     });
 }

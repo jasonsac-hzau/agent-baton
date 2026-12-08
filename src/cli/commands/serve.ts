@@ -93,6 +93,21 @@ export async function runServe(args: readonly string[], cwd: string): Promise<nu
     printLine('  按 Ctrl+C 停止');
   }
 
+  // 桌面壳会传父进程 PID；壳被强杀时本进程会变成孤儿并长期占用端口，
+  // 这里做一次轻量看护：父进程不存在即自行退出。
+  const parentPid = Number.parseInt(process.env.BATON_PARENT_PID ?? '', 10);
+  if (Number.isInteger(parentPid) && parentPid > 0) {
+    const timer = setInterval(() => {
+      try {
+        process.kill(parentPid, 0);
+      } catch {
+        clearInterval(timer);
+        void running.close().then(() => process.exit(0));
+      }
+    }, 10_000);
+    timer.unref();
+  }
+
   const shutdown = (): void => {
     void running.close().then(() => process.exit(0));
   };

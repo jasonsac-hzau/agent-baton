@@ -497,3 +497,28 @@
 **后果**：正面——多实例互不干扰，`baton serve` 与桌面壳可同时运行；就绪判断从「猜」变成「等信号」。负面——每次启动端口不同，书签式地址不可复用（这是有意的）；单实例锁定仍未做，重复启动会开多个窗口。
 
 **替代方案**：单实例插件 + 端口复用（否决，需额外插件且仍要解决 token 复用）；固定端口 + 遇到占用就报错（否决，用户看到的是「打不开」而不是「另开一个」）。
+
+## ADR-025 托盘常驻的三处修正：关窗不退出、绕过 setup、父进程看护
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-08 |
+| 关联 | `../40-decisions/DECISIONS.md` ADR-024、`apps/desktop/src/main.rs` |
+
+**背景**：用户反馈「关闭窗口后托盘也消失了」。排查发现三个独立问题叠加：
+
+1. **关窗即退出**：Tauri 默认在最后一个窗口关闭时结束进程，托盘随之消失。原代码只在 `RunEvent::ExitRequested` 里回收 sidecar，没有 `prevent_exit`，也没有拦截 `CloseRequested`。
+2. **`setup` 回调在本机从未执行**：日志证明 `main()` 与 `build()` 都走到了，但 `setup` 内的托盘创建、快捷键注册、导航都没跑（托盘、自动跳转全部失效）。原因未定位，属框架行为差异。
+3. **强杀后 sidecar 变孤儿**：壳被任务管理器结束或崩溃时，`RunEvent::Exit` 不会触发，`node` 侧车继续监听端口，下一次启动就可能「连到别人的服务 + token 不匹配」。
+
+**决策**：
+
+1. 拦截 `WindowEvent::CloseRequested` → `prevent_close()` + `hide()`；托盘菜单「退出」置 `quitting` 标志后 `app.exit(0)`；`ExitRequested` 在无退出意图时 `prevent_exit()`。
+2. **不依赖 `setup`**：托盘、快捷键、导航全部在 `build()` 返回后用 `AppHandle` 直接初始化。少一个生命周期假设，失败点更少。
+3. 壳把自己的 PID 通过 `BATON_PARENT_PID` 传给 serve；serve 每 10 秒 `kill(pid, 0)` 探测，父进程消失即退出。
+4. 壳内加文件日志 `%TEMP%\baton-shell.log`（同内容也写 stderr），记录 root、spawn pid、端口、托盘结果——无控制台的 GUI 出问题时只能靠它。
+
+**后果**：正面——关窗后托盘与 sidecar 都在；强杀不留孤儿（实测 13 秒内端口释放）；问题可自证。负面——日志写在临时目录、无轮转；`setup` 不执行的原因仍未查清，升级 Tauri 后需回归验证这两条路径。
+
+**替代方案**：用 `RunEvent::WindowEvent{CloseRequested}` 统一处理（需在 `run` 里自行分发，代码更绕）；Job Object 绑定子进程生命周期（更彻底，但要 Win32 API，跨平台需分支）。
