@@ -75,6 +75,40 @@ describe('消息投影', () => {
     assert.deepEqual(result.messages.map((m) => m.agent), ['workbuddy', 'dsh']);
   });
 
+  test('since 只返回更新的消息，并给出 cursor', () => {
+    const events = Array.from({ length: 4 }, (_, i) =>
+      ev({ ts: `2026-12-08T10:0${i}:00.000Z`, kind: 'ask', seq: i }),
+    );
+    const page = buildMessages([{ agent: 'a', events }], {
+      limit: 10,
+      since: '2026-12-08T10:01:00.000Z',
+    });
+    assert.deepEqual(page.messages.map((m) => m.ts), [
+      '2026-12-08T10:02:00.000Z',
+      '2026-12-08T10:03:00.000Z',
+    ]);
+    assert.equal(page.cursor, '2026-12-08T10:03:00.000Z');
+    assert.equal(page.hasMore, false);
+  });
+
+  test('since 无新消息时返回空数组并保留游标', () => {
+    const events = [ev({ ts: '2026-12-08T10:00:00.000Z', kind: 'ask' })];
+    const page = buildMessages([{ agent: 'a', events }], {
+      limit: 10,
+      since: '2026-12-08T10:00:00.000Z',
+    });
+    assert.equal(page.messages.length, 0);
+    assert.equal(page.cursor, '2026-12-08T10:00:00.000Z');
+  });
+
+  test('首次加载（无 since）返回全量并带 cursor', () => {
+    const events = [ev({ ts: '2026-12-08T10:00:00.000Z', kind: 'ask' })];
+    const page = buildMessages([{ agent: 'a', events }], { limit: 10 });
+    assert.equal(page.messages.length, 1);
+    assert.equal(page.cursor, '2026-12-08T10:00:00.000Z');
+    assert.equal(page.hasMore, false);
+  });
+
   test('before 游标与 hasMore', () => {
     const events = Array.from({ length: 5 }, (_, i) =>
       ev({ ts: `2026-12-08T10:0${i}:00.000Z`, kind: 'ask', seq: i }),

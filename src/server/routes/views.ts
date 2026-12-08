@@ -44,10 +44,12 @@ export async function handleViewRequest(
   }
 
   const before = url.searchParams.get('before');
+  const since = url.searchParams.get('since');
   const payload = await collectMessages(resolved.data, {
     agent: url.searchParams.get('agent') ?? 'all',
     limit: parseLimit(url, 60),
     ...(before === null ? {} : { before }),
+    ...(since === null || since.length === 0 ? {} : { since }),
   });
   deps.sendJson(res, 200, { ok: true, ...payload });
   return true;

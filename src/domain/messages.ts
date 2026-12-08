@@ -37,6 +37,8 @@ export interface MessageInput {
 export interface MessageResult {
   readonly messages: readonly ChatMessage[];
   readonly hasMore: boolean;
+  /** 本次结果里最后一条消息的时间，供下次 since 使用 */
+  readonly cursor: string;
 }
 
 function toTool(event: StreamEvent): ChatTool {
@@ -104,7 +106,7 @@ function projectAgent(input: MessageInput): ChatMessage[] {
 /** 合并多个 agent，按时间排序，支持 before 游标与 limit 截断 */
 export function buildMessages(
   inputs: readonly MessageInput[],
-  options: { limit: number; before?: string | undefined },
+  options: { limit: number; before?: string | undefined; since?: string | undefined },
 ): MessageResult {
   const merged: ChatMessage[] = [];
   for (const input of inputs) merged.push(...projectAgent(input));
@@ -112,12 +114,20 @@ export function buildMessages(
   merged.sort((a, b) => (a.ts === b.ts ? a.id.localeCompare(b.id) : a.ts.localeCompare(b.ts)));
 
   const before = options.before;
+  const since = options.since;
   const scoped =
     before === undefined || before.length === 0
       ? merged
       : merged.filter((message) => message.ts < before);
 
-  const hasMore = scoped.length > options.limit;
-  const messages = hasMore ? scoped.slice(scoped.length - options.limit) : scoped;
-  return { messages, hasMore };
+  // since 是「只要更新的」：增量轮询用，避免每次重传整段历史
+  const fresh =
+    since === undefined || since.length === 0
+      ? scoped
+      : scoped.filter((message) => message.ts > since);
+
+  const hasMore = since === undefined && fresh.length > options.limit;
+  const messages = hasMore ? fresh.slice(fresh.length - options.limit) : fresh;
+  const cursor = messages[messages.length - 1]?.ts ?? (since ?? '');
+  return { messages, hasMore, cursor };
 }

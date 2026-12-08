@@ -25,6 +25,7 @@ const state = {
   sending: false,
   sig: '',
   seen: readSeen(),
+  cursors: {},
 };
 
 const el = {
@@ -214,21 +215,48 @@ function wsQuery() {
   return state.workspace ? `&workspace=${encodeURIComponent(state.workspace)}` : '';
 }
 
+/** 按 id 去重合并：增量轮询只回新消息，不能覆盖已有历史 */
+function mergeMessages(old, incoming) {
+  if (incoming.length === 0) return old;
+  const map = new Map(old.map((message) => [message.id, message]));
+  for (const message of incoming) map.set(message.id, message);
+  const merged = [...map.values()].sort((a, b) =>
+    a.ts === b.ts ? a.id.localeCompare(b.id) : a.ts.localeCompare(b.ts),
+  );
+  return merged.length > 400 ? merged.slice(merged.length - 400) : merged;
+}
+
+/** 带游标的请求：有 cursor 就只要新消息，返回 mode=incremental */
+async function fetchMessages(agent, limit) {
+  const cursor = state.cursors[agent] || '';
+  const since = cursor.length > 0 ? `&since=${encodeURIComponent(cursor)}` : '';
+  const { res, data } = await getJson(
+    `/api/v1/messages?agent=${agent}&limit=${limit}${wsQuery()}${since}`,
+  );
+  if (res.status === 401) return { status: 401, error: 'token 失效，请用控制台打印的完整地址重新打开' };
+  if (!res.ok) return { status: res.status, error: data?.error?.message || `请求失败（${res.status}）` };
+  if (typeof data.cursor === 'string' && data.cursor.length > 0) state.cursors[agent] = data.cursor;
+  return { status: res.status, data };
+}
+
+function resetThread() {
+  state.cursors = {};
+  state.messages = [];
+  state.allMessages = [];
+  state.system = [];
+  state.sig = '';
+}
+
 async function load() {
   try {
-    const all = await getJson(`/api/v1/messages?agent=all&limit=120${wsQuery()}`);
-    if (all.res.status === 401) {
-      state.error = 'token 失效，请用控制台打印的完整地址重新打开';
-      render();
-      return;
-    }
-    if (!all.res.ok) {
-      state.error = all.data?.error?.message || `请求失败（${all.res.status}）`;
+    const all = await fetchMessages('all', 120);
+    if (all.error) {
+      state.error = all.error;
       render();
       return;
     }
 
-    state.allMessages = all.data.messages || [];
+    state.allMessages = mergeMessages(state.allMessages, all.data.messages || []);
     state.activity = all.data.activity || [];
     state.conflicts = all.data.conflicts || [];
     state.skipped = all.data.skipped || [];
@@ -242,15 +270,13 @@ async function load() {
       return;
     }
 
-    const single = await getJson(
-      `/api/v1/messages?agent=${state.view}&limit=120${wsQuery()}`,
-    );
-    if (!single.res.ok) {
-      state.error = single.data?.error?.message || `请求失败（${single.res.status}）`;
+    const single = await fetchMessages(state.view, 120);
+    if (single.error) {
+      state.error = single.error;
       render();
       return;
     }
-    state.messages = single.data.messages || [];
+    state.messages = mergeMessages(state.messages, single.data.messages || []);
     state.error = '';
     state.updatedAt = new Date().toISOString();
     render();
@@ -282,7 +308,7 @@ async function adoptWorkspace(path) {
     return;
   }
   state.workspace = data.active || path;
-  state.sig = '';
+  resetThread();
   state.error = '';
   state.system = [];
   await loadWorkspaces();
@@ -411,8 +437,7 @@ el.contacts.addEventListener('click', (event) => {
   const key = node.dataset.key;
   if (key === state.view) return;
   state.view = key;
-  state.messages = [];
-  state.sig = '';
+  resetThread();
   markSeen(key === 'group' ? AGENTS : [key]);
   void load();
 });

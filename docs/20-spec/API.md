@@ -202,7 +202,7 @@ data: {"id":"01JC...","status":"active","updatedAt":"..."}
 | POST | `/workspaces/active` | 是 | 切换当前工作区（须已纳管） |
 | DELETE | `/workspaces?path=` | 是 | 只从注册表移除，不动磁盘 |
 | GET | `/timeline?workspace=&limit=` | 是 | 三工具合并时间线 + 活跃度 + 并发冲突 |
-| GET | `/messages?workspace=&agent=&limit=&before=` | 是 | 聊天视图：消息 + 活跃度 + 冲突，一次返回 |
+| GET | `/messages?workspace=&agent=&limit=&before=&since=` | 是 | 聊天视图：消息 + 活跃度 + 冲突；`since` 走增量 |
 | POST | `/send` | 是 | 把文本送到目标工具，**按适配器能力降级** |
 
 `/send` 请求体与响应：
@@ -336,10 +336,20 @@ GET /api/v1/messages?agent=all&limit=120&workspace=C:/sac/sac/sheep
 1. `role` 只有 `user` / `assistant` / `tool`。连续工具事件合并为**一条** `tool` 消息，单卡上限 40 项——真实会话有 172 次写入，逐条铺开无法阅读。
 2. `user` 与 `assistant` 的 `text` 是**全文**（`ask` 不再只截 60 字）；`summary` 仅用于列表与搜索。
 3. `before` 是排他游标（只返回更早的），配合 `hasMore` 做向上翻页。
+4. **`since` 是增量游标**（只返回更新的）。响应带 `mode: full | incremental` 与 `cursor`；客户端把 `cursor` 原样回传即可。增量模式下 `hasMore` 恒为 false，客户端按 `id` 去重合并，**不得覆盖已有历史**。
 4. `activity` / `conflicts` 与 `/timeline` 同源同义；放在同一响应里，避免前端为同一批会话请求三次。
 5. 单个工具读不到不报错，写入 `skipped`。
 
-**已知成本**：`limit=120` 时响应约 **190KB / 8ms**（暖态）。前端每 3 秒轮询一次，靠「响应签名未变则跳过重绘」控制 DOM 成本；后续可加 `since` 游标做增量合并。
+**实测成本**（`limit=120`，三工具合并）：
+
+| 场景 | 体积 | 耗时 |
+| --- | --- | --- |
+| 首次全量 | 190,648 B | 72 ms |
+| 稳态增量（无新消息） | **454 B** | 8 ms |
+| 单聊全量 / 增量 | 77,289 B / 282 B | 18 ms / 2 ms |
+
+前端每 3 秒轮询；有 `cursor` 后只拉增量，体积下降 **99.8%**，并靠「响应签名未变则跳过重绘」控制 DOM 成本。
+增量一次最多返回 `limit` 条新消息——两次轮询之间新增超过 120 条会丢中间部分，本地场景不现实，未做补偿。
 
 ## 3 CLI 契约
 

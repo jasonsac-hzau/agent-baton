@@ -34,7 +34,7 @@ describe('dsh 项目路径编码', () => {
 });
 
 describe('dsh 事件映射', () => {
-  test('用户消息映射为 ask', () => {
+  test('用户消息映射为 ask 并带全文', () => {
     const event = expectEvent({
       type: 'user/message',
       time: 1_790_000_000_000,
@@ -42,6 +42,20 @@ describe('dsh 事件映射', () => {
     });
     assert.equal(event?.kind, 'ask');
     assert.equal(event?.summary, '读一下工作区内的文件');
+    assert.equal(event?.content, '读一下工作区内的文件');
+  });
+
+  test('宿主采样提示不算用户消息', () => {
+    const outcome = mapDshRecord(
+      {
+        type: 'user/message',
+        time: 1_790_000_000_000,
+        data: { content: [{ type: 'text', text: 'Time sampled while preparing turn 102, step 37: 20%' }] },
+      },
+      CTX,
+    );
+    assert.equal(outcome.kind, 'drop');
+    if (outcome.kind === 'drop') assert.equal(outcome.reason, 'harness-noise');
   });
 
   test('助手消息映射为 reply 并带全文', () => {

@@ -11,6 +11,10 @@ export type DshOutcome =
   | { readonly kind: 'event'; readonly event: StreamEvent }
   | { readonly kind: 'drop'; readonly reason: string };
 
+/** 宿主自己写进会话的提示语，不是用户输入 */
+const HARNESS_NOISE =
+  /^\s*(Time sampled while preparing turn|<system-reminder>|Summary of the conversation so far)/u;
+
 const TOOL_KIND: Record<string, EventKind> = {
   pwsh: 'cmd',
   bash: 'cmd',
@@ -140,7 +144,12 @@ export function mapDshRecord(raw: unknown, ctx: DshContext): DshOutcome {
     case 'user/message': {
       const text = textOf(data.content);
       if (text.length === 0) return { kind: 'drop', reason: 'empty-user-message' };
-      return makeEvent(ctx, 'ask', ts, '', clip(text), '');
+      // dsh 会把内部采样提示当成用户消息写进会话，它不是人说的话，聊天视图里必须剔除
+      if (HARNESS_NOISE.test(text)) return { kind: 'drop', reason: 'harness-noise' };
+      const outcome = makeEvent(ctx, 'ask', ts, '', clip(text), '');
+      if (outcome.kind !== 'event') return outcome;
+      // 聊天视图需要全文；摘要仍供列表与搜索使用
+      return { kind: 'event', event: { ...outcome.event, content: text } };
     }
     case 'assistant/message': {
       const message = (data.message ?? {}) as Record<string, unknown>;

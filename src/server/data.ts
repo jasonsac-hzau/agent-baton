@@ -157,6 +157,10 @@ export interface MessagesPayload {
   readonly agent: string;
   readonly messages: readonly ChatMessage[];
   readonly hasMore: boolean;
+  /** full=首次加载，incremental=只含 since 之后的新消息 */
+  readonly mode: 'full' | 'incremental';
+  /** 下一条请求的 since 值 */
+  readonly cursor: string;
   readonly activity: TimelineResult['activity'];
   readonly conflicts: TimelineResult['conflicts'];
   readonly skipped: ReadonlyArray<{ agent: string; reason: string }>;
@@ -172,7 +176,12 @@ const ALL_AGENTS = ['workbuddy', 'dsh', 'datalens'] as const;
  */
 export async function collectMessages(
   rootPath: string,
-  options: { agent: string; limit: number; before?: string | undefined },
+  options: {
+    agent: string;
+    limit: number;
+    before?: string | undefined;
+    since?: string | undefined;
+  },
 ): Promise<MessagesPayload> {
   const targets = options.agent === 'all' ? [...ALL_AGENTS] : [options.agent];
   const inputs: Array<{ agent: string; events: readonly import('../shared/event.js').StreamEvent[] }> = [];
@@ -190,6 +199,7 @@ export async function collectMessages(
   const built = buildMessages(inputs, {
     limit: options.limit,
     ...(options.before === undefined ? {} : { before: options.before }),
+    ...(options.since === undefined ? {} : { since: options.since }),
   });
   const timeline = buildTimeline(inputs, { limit: 1, nowMs: Date.now() });
 
@@ -198,6 +208,8 @@ export async function collectMessages(
     agent: options.agent,
     messages: built.messages,
     hasMore: built.hasMore,
+    mode: options.since === undefined ? 'full' : 'incremental',
+    cursor: built.cursor,
     activity: timeline.activity,
     conflicts: timeline.conflicts,
     skipped,
