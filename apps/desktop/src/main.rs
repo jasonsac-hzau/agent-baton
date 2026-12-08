@@ -1,10 +1,10 @@
 // Windows 下不弹控制台窗口
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::net::TcpStream;
-use std::process::{Child, Command};
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{
     menu::{Menu, MenuItem},
@@ -13,7 +13,10 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-const PORT: u16 = 7788;
+/// 端口 0 表示交给系统分配：每个实例用独立端口，避免「端口被占 + token 不匹配」
+const AUTO_PORT: &str = "0";
+/// sidecar 就绪时打印的机器可读行，格式由 `serve.ts` 保证
+const READY_PREFIX: &str = "BATON_READY port=";
 
 struct Sidecar(Mutex<Option<Child>>);
 
@@ -47,31 +50,44 @@ fn spawn_server(token: &str) -> Option<Child> {
         .arg(&script)
         .arg("serve")
         .arg("--port")
-        .arg(PORT.to_string())
+        .arg(AUTO_PORT)
         .current_dir(&root)
         .env("BATON_TOKEN", token)
         .env("BATON_ENABLE_DISPATCH", "0")
+        .stdout(Stdio::piped())
         .spawn()
         .map_err(|error| eprintln!("[baton] sidecar 启动失败: {error}"))
         .ok()
 }
 
-fn wait_and_navigate(app: tauri::AppHandle, token: String) {
+/// 从 sidecar 的 stdout 里读实际端口，就绪后再导航。
+/// 不能用「端口能连上」判断就绪——那个端口可能属于另一个实例，token 对不上就是 401。
+fn navigate_when_ready(app: tauri::AppHandle, stdout: Option<std::process::ChildStdout>, token: String) {
+    let Some(out) = stdout else {
+        eprintln!("[baton] 无法读取 sidecar 输出，跳过自动导航");
+        return;
+    };
     std::thread::spawn(move || {
-        let addr = format!("127.0.0.1:{PORT}");
-        for _ in 0..100 {
-            if TcpStream::connect(&addr).is_ok() {
-                if let Some(window) = app.get_webview_window("main") {
-                    let url = format!("http://{addr}/?token={token}");
-                    if let Ok(parsed) = url.parse() {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            let Some(raw) = line.trim().strip_prefix(READY_PREFIX) else {
+                continue;
+            };
+            let Ok(port) = raw.parse::<u16>() else {
+                eprintln!("[baton] 端口解析失败: {raw}");
+                return;
+            };
+            if let Some(window) = app.get_webview_window("main") {
+                let url = format!("http://127.0.0.1:{port}/?token={token}");
+                match url.parse() {
+                    Ok(parsed) => {
                         let _ = window.navigate(parsed);
                     }
+                    Err(error) => eprintln!("[baton] 地址无效: {error}"),
                 }
-                return;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            return;
         }
-        eprintln!("[baton] 控制台在 10 秒内未就绪");
+        eprintln!("[baton] sidecar 未就绪即退出，请检查 Node 是否可用");
     });
 }
 
@@ -157,11 +173,12 @@ fn main() {
         )
         .setup(move |app| {
             let handle = app.handle().clone();
-            let child = spawn_server(&token);
+            let mut child = spawn_server(&token);
+            let stdout = child.as_mut().and_then(|process| process.stdout.take());
             app.manage(Sidecar(Mutex::new(child)));
             build_tray(&handle)?;
             register_shortcut(&handle)?;
-            wait_and_navigate(handle, nav_token.clone());
+            navigate_when_ready(handle, stdout, nav_token.clone());
             Ok(())
         })
         .build(tauri::generate_context!())

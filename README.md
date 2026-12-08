@@ -37,7 +37,7 @@ node bin/baton.mjs workspace scan
 node bin/baton.mjs workspace add C:/sac/agent-baton
 
 # 启动控制台，打开打印出来的地址（带 token）
-node bin/baton.mjs serve --port 7788
+node bin/baton.mjs serve --port 7788   # 端口可省略；--port 0 表示自动分配
 ```
 
 `npm link` 之后可以把 `node bin/baton.mjs` 换成 `baton`。

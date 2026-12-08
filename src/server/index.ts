@@ -99,7 +99,10 @@ async function serveStatic(uiDir: string, urlPath: string, res: ServerResponse):
 
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
   const token = options.token ?? createToken();
-  const port = options.port;
+  // 传 0 时由系统分配：监听前 port 是 0，监听后才有真实值。
+  // Host 白名单与 URL 基准都必须用真实端口，否则请求会被当成伪造 Host 拒绝（403）。
+  const requestedPort = options.port;
+  let port = requestedPort;
   const uiDir = resolve(options.uiDir);
 
   const server = createServer((req, res) => {
@@ -260,11 +263,13 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => resolve());
+    server.listen(requestedPort, '127.0.0.1', () => resolve());
   });
 
   const address = server.address();
-  const actualPort = typeof address === 'object' && address !== null ? address.port : port;
+  const actualPort =
+    typeof address === 'object' && address !== null ? address.port : requestedPort;
+  port = actualPort;
 
   return {
     server,

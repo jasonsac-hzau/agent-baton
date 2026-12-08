@@ -7,7 +7,10 @@ import { reportFailure, usageFailure } from '../errors.js';
 import { printLine } from '../output.js';
 import { findProjectRoot } from '../io.js';
 
-const SERVE_USAGE = '用法：baton serve [--port 7788] [--json]';
+const SERVE_USAGE = '用法：baton serve [--port 7788|0] [--json]';
+
+/** 桌面壳用固定格式读取实际端口；不要改这一行，壳会解析它 */
+const READY_PREFIX = 'BATON_READY port=';
 
 /** 从 dist/src/cli/commands 反推仓库根，再定位 apps/ui */
 function resolveRepoPath(...segments: string[]): string {
@@ -40,8 +43,9 @@ export async function runServe(args: readonly string[], cwd: string): Promise<nu
   const json = asBoolean(parsed.values.json);
   const portText = asString(parsed.values.port) ?? '7788';
   const port = Number.parseInt(portText, 10);
-  if (Number.isNaN(port) || port < 1 || port > 65535) {
-    return reportFailure(usageFailure('--port 必须是 1–65535 的整数'), json);
+  // 0 表示交给系统分配：桌面壳用它可以避免「固定端口被占 + token 不匹配」
+  if (Number.isNaN(port) || port < 0 || port > 65535) {
+    return reportFailure(usageFailure('--port 必须是 0–65535 的整数（0 表示自动分配）'), json);
   }
 
   // 控制台只读三个工具的会话，不依赖 board.db；没有 .baton 时用当前目录兜底。
@@ -73,6 +77,9 @@ export async function runServe(args: readonly string[], cwd: string): Promise<nu
       json,
     );
   }
+
+  // 机器可读行放在最前，壳只需要这一行；人类输出随后
+  printLine(`${READY_PREFIX}${running.port}`);
 
   if (json) {
     printLine(JSON.stringify({ url: running.url, port: running.port }, null, 2));
