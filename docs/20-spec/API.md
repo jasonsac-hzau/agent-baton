@@ -197,6 +197,11 @@ data: {"id":"01JC...","status":"active","updatedAt":"..."}
 | POST | `/dispatch` | 是 | **已暂时废弃**：默认 410，需 `BATON_ENABLE_DISPATCH=1` |
 | GET | `/route?task=` | 是 | 按历史表现给出工具推荐与依据 |
 | GET | `/route/backtest` | 是 | 用历史任务文本回测打分器的区分度 |
+| GET | `/workspaces` | 是 | 已纳管工作区 + 发现未纳管（含痕迹与会话数） |
+| POST | `/workspaces` | 是 | 纳管目录并设为当前 |
+| POST | `/workspaces/active` | 是 | 切换当前工作区（须已纳管） |
+| DELETE | `/workspaces?path=` | 是 | 只从注册表移除，不动磁盘 |
+| GET | `/timeline?workspace=&limit=` | 是 | 三工具合并时间线 + 活跃度 + 并发冲突 |
 | POST | `/send` | 是 | 把文本送到目标工具，**按适配器能力降级** |
 
 `/send` 请求体与响应：
@@ -249,6 +254,39 @@ data: {"id":"01JC...","status":"active","updatedAt":"..."}
   "note": "基于本地历史会话的启发式打分，样本不足时仅供参考"
 }
 ```
+
+### 2.10 工作区与并行视图
+
+\`workspace\` 是通用查询参数，适用于 \`/turns\`、\`/timeline\`、\`/route\`：缺省取注册表 \`activePath\`，再退到启动目录。传了但不存在的目录返回 400。
+
+\`\`\`jsonc
+// GET /workspaces
+{
+  "ok": true,
+  "active": "C:/sac/sac/sheep",
+  "items": [{ "path": "...", "alias": "sheep", "registered": true, "exists": true,
+              "markers": { "managed": false, "tools": ["workbuddy","claude"], "conventions": ["AGENTS.md"] },
+              "traces": [{ "tool": "dsh", "sessions": 2315 }], "sessions": 8 }],
+  "candidates": [{ "path": "...", "alias": "...", "registered": false, "sessions": 1 }]
+}
+
+// GET /timeline
+{
+  "ok": true,
+  "workspace": "C:/sac/sac/sheep",
+  "timeline": {
+    "events": [{ "agent": "dsh", "kind": "cmd", "ts": "...", "target": "...", "summary": "..." }],
+    "activity": [{ "agent": "dsh", "events": 2315, "lastEventAt": "...", "running": false }],
+    "conflicts": [{ "target": "src/a.ts", "agents": ["workbuddy","dsh"], "firstAt": "...", "lastAt": "..." }]
+  },
+  "skipped": [{ "agent": "datalens", "reason": "未找到该项目在 CaDt-DataLens 下的会话" }]
+}
+\`\`\`
+
+**契约**：
+1. \`activity.running\` 的窗口固定 90 秒，由服务端计算，前端不得自行推断。
+2. \`conflicts\` 只统计 \`mod\` 事件，且要求不同 agent、同 \`target\`、10 分钟内；不得把 \`cmd\`/\`read\` 计入。
+3. 单个工具读不到不返回错误，写入 \`skipped\`——并行时某个工具没动过属于正常状态。
 
 `/route/backtest` 的**可评估性守卫**：候选工具少于 2 个时不得返回「命中率」，否则恒为 1.0 会误导。此时返回：
 

@@ -60,7 +60,7 @@ function displayWidth(value: string): number {
   return width;
 }
 
-function pad(value: string, width: number): string {
+export function pad(value: string, width: number): string {
   const current = displayWidth(value);
   return current >= width ? value : value + ' '.repeat(width - current);
 }

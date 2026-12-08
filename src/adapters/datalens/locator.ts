@@ -116,12 +116,16 @@ export function findLatestSession(projectRoot: string, options: LocateOptions = 
   return all.sort((a, b) => b.mtimeMs - a.mtimeMs)[0] ?? null;
 }
 
-/** 供诊断：列出所有带工作区的桶 */
-export function listWorkspaces(): Array<{ workspace: string; sessions: number }> {
+/** 供诊断与工作区发现：列出所有带工作区的桶，含会话数与最后活动时间 */
+export function listWorkspaces(): Array<{ workspace: string; sessions: number; lastActiveMs: number }> {
   return listBuckets(sessionsRoot())
     .filter((bucket) => bucket.workspace !== null)
-    .map((bucket) => ({
-      workspace: bucket.workspace as string,
-      sessions: sessionsInBucket(bucket, bucket.workspace as string).length,
-    }));
+    .map((bucket) => {
+      const sessions = sessionsInBucket(bucket, bucket.workspace as string);
+      return {
+        workspace: bucket.workspace as string,
+        sessions: sessions.length,
+        lastActiveMs: sessions.reduce((max, item) => Math.max(max, item.mtimeMs), 0),
+      };
+    });
 }

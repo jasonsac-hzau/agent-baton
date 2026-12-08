@@ -2,8 +2,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { createToken, isAuthorized, isHostAllowed } from './auth.js';
-import { collectTurns } from './data.js';
+import { collectTimeline, collectTurns } from './data.js';
 import { handleRouteRequest } from './routes/route.js';
+import { handleWorkspaceRequest, resolveWorkspacePath } from './routes/workspace.js';
 import { HTTP_STATUS, type ErrorCode } from '../shared/codes.js';
 import { runTask, status as cliStatus } from '../adapters/codebuddy-cli/index.js';
 import type { UiaAdapter } from './plugin.js';
@@ -119,10 +120,12 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     }
 
     if (url.pathname === '/api/v1/health') {
+      const active = resolveWorkspacePath(url, options.projectRoot);
       sendJson(res, 200, {
         ok: true,
         version: '0.1.0',
         dispatch: { ...cliStatus(), enabled: process.env.BATON_ENABLE_DISPATCH === '1' },
+        workspace: active.ok ? active.data : options.projectRoot,
       });
       return;
     }
@@ -150,9 +153,10 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         return;
       }
 
+      const dispatchRoot = resolveWorkspacePath(url, options.projectRoot);
       const result = await runTask({
         prompt,
-        cwd: options.projectRoot,
+        cwd: dispatchRoot.ok ? dispatchRoot.data : options.projectRoot,
         allowTools: body.allowTools === true,
         ...(typeof body.taskId === 'string' && body.taskId.length > 0 ? { taskId: body.taskId } : {}),
         ...(typeof body.timeoutMs === 'number' ? { timeoutMs: body.timeoutMs } : {}),
@@ -204,12 +208,41 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       return;
     }
 
-    if (await handleRouteRequest(url, res, { projectRoot: options.projectRoot, sendJson })) {
+    if (await handleWorkspaceRequest(url, req, res, { sendJson, fallbackRoot: options.projectRoot })) {
+      return;
+    }
+
+    if (url.pathname === '/api/v1/timeline') {
+      const resolved = resolveWorkspacePath(url, options.projectRoot);
+      if (!resolved.ok) {
+        sendError(res, 400, resolved.error.code, resolved.error.message);
+        return;
+      }
+      const payload = await collectTimeline(resolved.data, {
+        agents: ['workbuddy', 'dsh', 'datalens'],
+        limit: Number.parseInt(url.searchParams.get('limit') ?? '200', 10) || 200,
+      });
+      sendJson(res, 200, { ok: true, ...payload });
+      return;
+    }
+
+    const routed = resolveWorkspacePath(url, options.projectRoot);
+    if (
+      await handleRouteRequest(url, res, {
+        projectRoot: routed.ok ? routed.data : options.projectRoot,
+        sendJson,
+      })
+    ) {
       return;
     }
 
     if (url.pathname === '/api/v1/turns') {
-      const result = await collectTurns(options.projectRoot, {
+      const resolved = resolveWorkspacePath(url, options.projectRoot);
+      if (!resolved.ok) {
+        sendError(res, 400, resolved.error.code, resolved.error.message);
+        return;
+      }
+      const result = await collectTurns(resolved.data, {
         agent: url.searchParams.get('agent') ?? 'workbuddy',
         limit: Number.parseInt(url.searchParams.get('limit') ?? '20', 10) || 20,
         detailTurnId: url.searchParams.get('detail') ?? undefined,

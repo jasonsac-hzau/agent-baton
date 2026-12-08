@@ -5,6 +5,7 @@ import { watchDsh } from '../adapters/dsh/parser.js';
 import { findLatestSession as findDatalensSession, listWorkspaces } from '../adapters/datalens/locator.js';
 import { parseDatalensSession } from '../adapters/datalens/parser.js';
 import { aggregateTurns, recentTurns, type Turn } from '../domain/turns.js';
+import { buildTimeline, type TimelineResult } from '../domain/timeline.js';
 import { fail, ok, type Result } from '../domain/result.js';
 import { ERROR_CODES } from '../shared/codes.js';
 
@@ -38,7 +39,7 @@ export async function collectTurns(
     );
   }
 
-  const loaded = await loadEvents(rootPath, options.agent);
+  const loaded = await collectEvents(rootPath, options.agent);
   if (!loaded.ok) return loaded;
 
   const all = aggregateTurns(loaded.data.events);
@@ -66,14 +67,14 @@ export async function collectTurns(
   });
 }
 
-interface LoadedEvents {
+export interface LoadedEvents {
   readonly events: readonly import('../shared/event.js').StreamEvent[];
   readonly session: string;
   readonly sessionPath: string;
 }
 
-/** 按 agent 分派到各自的读取实现；两者都做增量，未变化时零解析 */
-async function loadEvents(rootPath: string, agent: string): Promise<Result<LoadedEvents>> {
+/** 按 agent 分派到各自的读取实现；三者都做增量，未变化时零解析 */
+export async function collectEvents(rootPath: string, agent: string): Promise<Result<LoadedEvents>> {
   if (agent === 'datalens') {
     const session = findDatalensSession(rootPath);
     if (session === null) {
@@ -114,4 +115,38 @@ async function loadEvents(rootPath: string, agent: string): Promise<Result<Loade
     session: latest.sessionId,
     sessionPath: latest.path,
   });
+}
+
+export interface TimelinePayload {
+  readonly workspace: string;
+  readonly timeline: TimelineResult;
+  /** 该工作区下不可用的工具与原因，前端据此显示「未接入 / 无会话」 */
+  readonly skipped: ReadonlyArray<{ agent: string; reason: string }>;
+}
+
+/**
+ * 并行视图：三个工具同时读，合并成一条时间线。
+ * 单个工具读不到不报错——并行时某个工具没动过属于正常状态。
+ */
+export async function collectTimeline(
+  rootPath: string,
+  options: { agents: readonly string[]; limit: number },
+): Promise<TimelinePayload> {
+  const inputs: Array<{ agent: string; events: readonly import('../shared/event.js').StreamEvent[] }> = [];
+  const skipped: Array<{ agent: string; reason: string }> = [];
+
+  for (const agent of options.agents) {
+    const loaded = await collectEvents(rootPath, agent);
+    if (!loaded.ok) {
+      skipped.push({ agent, reason: loaded.error.message });
+      continue;
+    }
+    inputs.push({ agent, events: loaded.data.events });
+  }
+
+  return {
+    workspace: rootPath,
+    timeline: buildTimeline(inputs, { limit: options.limit }),
+    skipped,
+  };
 }

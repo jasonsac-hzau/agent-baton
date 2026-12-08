@@ -12,6 +12,7 @@ Baton 是一个不接管执行、只同步项目事实的外挂层，让开发�
 | `00-charter/PRD.md`                | 初版需求文档（只读事实同步层定位）              | **已作废**，仅历史参考 |
 | `10-architecture/ARCHITECTURE.md`  | 分层、模块边界、关键流程、进程模型、错误与并发策略      | 待重写为三进程架构 |
 | `10-architecture/DATA-MODEL.md`    | SQLite 表结构、状态机、索引、迁移策略         | 待评审      |
+| `10-architecture/WORKSPACE.md` | 工作区定义、三级归属判定、注册表、并行模型与限制 | 生效 |
 | `10-architecture/TECH-STACK.md`    | 运行时、语言分工、目录结构、构建与测试工具          | 生效       |
 | `20-spec/API.md`                   | HTTP 接口契约、错误码、Adapter 接口定义     | 待评审      |
 | `20-spec/EVENT-MODEL.md`           | 统一事件模型、三工具字段映射、摘要规则            | 待评审      |
