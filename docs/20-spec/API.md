@@ -202,6 +202,7 @@ data: {"id":"01JC...","status":"active","updatedAt":"..."}
 | POST | `/workspaces/active` | 是 | 切换当前工作区（须已纳管） |
 | DELETE | `/workspaces?path=` | 是 | 只从注册表移除，不动磁盘 |
 | GET | `/timeline?workspace=&limit=` | 是 | 三工具合并时间线 + 活跃度 + 并发冲突 |
+| GET | `/messages?workspace=&agent=&limit=&before=` | 是 | 聊天视图：消息 + 活跃度 + 冲突，一次返回 |
 | POST | `/send` | 是 | 把文本送到目标工具，**按适配器能力降级** |
 
 `/send` 请求体与响应：
@@ -303,6 +304,42 @@ data: {"id":"01JC...","status":"active","updatedAt":"..."}
 ```
 
 `/turns` 的性能要求：会话文件可达 10MB 以上，服务端必须增量解析（见 `../10-architecture/ARCHITECTURE.md` §6.1），暖态响应应在 10ms 内。
+
+### 2.11 消息视图（聊天界面）
+
+```
+GET /api/v1/messages?agent=all&limit=120&workspace=C:/sac/sac/sheep
+```
+
+```jsonc
+{
+  "ok": true,
+  "workspace": "C:/sac/sac/sheep",
+  "agent": "all",
+  "messages": [
+    { "id": "u-workbuddy-42", "role": "user", "agent": "workbuddy", "ts": "...",
+      "text": "把服务拉起来，前后端同源", "tools": [] },
+    { "id": "t-dsh-...", "role": "tool", "agent": "dsh", "ts": "...", "text": "",
+      "tools": [{ "kind": "mod", "target": "src/a.ts", "summary": "", "failed": false }] },
+    { "id": "a-workbuddy-43", "role": "assistant", "agent": "workbuddy", "ts": "...",
+      "text": "服务已拉起，采用前后端同源方式：...", "tools": [] }
+  ],
+  "hasMore": true,
+  "activity": [{ "agent": "dsh", "events": 2315, "lastEventAt": "...", "running": false }],
+  "conflicts": [],
+  "skipped": []
+}
+```
+
+**契约**：
+
+1. `role` 只有 `user` / `assistant` / `tool`。连续工具事件合并为**一条** `tool` 消息，单卡上限 40 项——真实会话有 172 次写入，逐条铺开无法阅读。
+2. `user` 与 `assistant` 的 `text` 是**全文**（`ask` 不再只截 60 字）；`summary` 仅用于列表与搜索。
+3. `before` 是排他游标（只返回更早的），配合 `hasMore` 做向上翻页。
+4. `activity` / `conflicts` 与 `/timeline` 同源同义；放在同一响应里，避免前端为同一批会话请求三次。
+5. 单个工具读不到不报错，写入 `skipped`。
+
+**已知成本**：`limit=120` 时响应约 **190KB / 8ms**（暖态）。前端每 3 秒轮询一次，靠「响应签名未变则跳过重绘」控制 DOM 成本；后续可加 `since` 游标做增量合并。
 
 ## 3 CLI 契约
 

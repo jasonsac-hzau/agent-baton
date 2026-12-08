@@ -247,7 +247,10 @@ function mapMessage(
   const empty: Target = { path: '', label: '' };
 
   if (role === 'user') {
-    return makeEvent(ctx, 'ask', ts, empty, clean(cleaned, 60), ref);
+    // 用户消息保留全文：聊天视图直接用，摘要仍供列表/搜索使用
+    const outcome = makeEvent(ctx, 'ask', ts, empty, clean(cleaned, 60), ref);
+    if (outcome.kind !== 'event') return outcome;
+    return { kind: 'event', event: { ...outcome.event, content: cleaned } };
   }
   if (role === 'assistant') {
     const firstSentence = cleaned.split(/[。；\n]/u)[0] ?? cleaned;

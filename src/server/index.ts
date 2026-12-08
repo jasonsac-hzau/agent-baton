@@ -2,9 +2,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { createToken, isAuthorized, isHostAllowed } from './auth.js';
-import { collectTimeline, collectTurns } from './data.js';
+import { collectTurns } from './data.js';
 import { handleRouteRequest } from './routes/route.js';
 import { handleWorkspaceRequest, resolveWorkspacePath } from './routes/workspace.js';
+import { handleViewRequest } from './routes/views.js';
 import { HTTP_STATUS, type ErrorCode } from '../shared/codes.js';
 import { runTask, status as cliStatus } from '../adapters/codebuddy-cli/index.js';
 import type { UiaAdapter } from './plugin.js';
@@ -212,17 +213,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       return;
     }
 
-    if (url.pathname === '/api/v1/timeline') {
-      const resolved = resolveWorkspacePath(url, options.projectRoot);
-      if (!resolved.ok) {
-        sendError(res, 400, resolved.error.code, resolved.error.message);
-        return;
-      }
-      const payload = await collectTimeline(resolved.data, {
-        agents: ['workbuddy', 'dsh', 'datalens'],
-        limit: Number.parseInt(url.searchParams.get('limit') ?? '200', 10) || 200,
-      });
-      sendJson(res, 200, { ok: true, ...payload });
+    if (await handleViewRequest(url, res, { projectRoot: options.projectRoot, sendJson })) {
       return;
     }
 

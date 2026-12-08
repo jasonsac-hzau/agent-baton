@@ -6,6 +6,7 @@ import { findLatestSession as findDatalensSession, listWorkspaces } from '../ada
 import { parseDatalensSession } from '../adapters/datalens/parser.js';
 import { aggregateTurns, recentTurns, type Turn } from '../domain/turns.js';
 import { buildTimeline, type TimelineResult } from '../domain/timeline.js';
+import { buildMessages, type ChatMessage } from '../domain/messages.js';
 import { fail, ok, type Result } from '../domain/result.js';
 import { ERROR_CODES } from '../shared/codes.js';
 
@@ -147,6 +148,58 @@ export async function collectTimeline(
   return {
     workspace: rootPath,
     timeline: buildTimeline(inputs, { limit: options.limit }),
+    skipped,
+  };
+}
+
+export interface MessagesPayload {
+  readonly workspace: string;
+  readonly agent: string;
+  readonly messages: readonly ChatMessage[];
+  readonly hasMore: boolean;
+  readonly activity: TimelineResult['activity'];
+  readonly conflicts: TimelineResult['conflicts'];
+  readonly skipped: ReadonlyArray<{ agent: string; reason: string }>;
+}
+
+const ALL_AGENTS = ['workbuddy', 'dsh', 'datalens'] as const;
+
+/**
+ * 聊天视图的唯一数据源：消息 + 活跃度 + 冲突一次返回。
+ *
+ * 三个接口各自解析一遍同一批会话是浪费——这里读一次事件，投影出消息与时间线。
+ * `agent=all` 为群聊，其余为单聊。
+ */
+export async function collectMessages(
+  rootPath: string,
+  options: { agent: string; limit: number; before?: string | undefined },
+): Promise<MessagesPayload> {
+  const targets = options.agent === 'all' ? [...ALL_AGENTS] : [options.agent];
+  const inputs: Array<{ agent: string; events: readonly import('../shared/event.js').StreamEvent[] }> = [];
+  const skipped: Array<{ agent: string; reason: string }> = [];
+
+  for (const agent of targets) {
+    const loaded = await collectEvents(rootPath, agent);
+    if (!loaded.ok) {
+      skipped.push({ agent, reason: loaded.error.message });
+      continue;
+    }
+    inputs.push({ agent, events: loaded.data.events });
+  }
+
+  const built = buildMessages(inputs, {
+    limit: options.limit,
+    ...(options.before === undefined ? {} : { before: options.before }),
+  });
+  const timeline = buildTimeline(inputs, { limit: 1, nowMs: Date.now() });
+
+  return {
+    workspace: rootPath,
+    agent: options.agent,
+    messages: built.messages,
+    hasMore: built.hasMore,
+    activity: timeline.activity,
+    conflicts: timeline.conflicts,
     skipped,
   };
 }
