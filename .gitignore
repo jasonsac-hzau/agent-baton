@@ -7,3 +7,9 @@ output/
 
 # Tauri 构建产物
 apps/desktop/target/
+
+# uiautomation 运行时日志
+@AutomationLog.txt
+
+# 本地工作记忆（与项目代码无关）
+.workbuddy/
