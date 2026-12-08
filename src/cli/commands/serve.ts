@@ -1,4 +1,4 @@
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../../server/index.js';
 import { UiaAdapter } from '../../server/plugin.js';
@@ -44,13 +44,10 @@ export async function runServe(args: readonly string[], cwd: string): Promise<nu
     return reportFailure(usageFailure('--port 必须是 1–65535 的整数'), json);
   }
 
-  const projectRoot = findProjectRoot(cwd);
-  if (projectRoot === null) {
-    return reportFailure(
-      { code: 'BATON_E_NOT_INITIALIZED', message: '当前目录未找到 .baton/board.db' },
-      json,
-    );
-  }
+  // 控制台只读三个工具的会话，不依赖 board.db；没有 .baton 时用当前目录兜底。
+  // 早期版本要求先 init，导致「克隆即无法启动」，已改为可选。
+  const initialized = findProjectRoot(cwd);
+  const projectRoot = initialized ?? resolve(cwd);
 
   const uiDir = resolveRepoPath('apps', 'ui');
   const adapter = new UiaAdapter(
@@ -82,7 +79,10 @@ export async function runServe(args: readonly string[], cwd: string): Promise<nu
   } else {
     printLine('Baton 控制台已启动');
     printLine(`  地址：${running.url}`);
-    printLine(`  项目：${projectRoot}`);
+    printLine(`  项目：${projectRoot}${initialized === null ? '（未初始化，作为默认工作区）' : ''}`);
+    if (initialized === null) {
+      printLine('  提示：用 baton workspace add <路径> 纳管更多工作区');
+    }
     printLine('  按 Ctrl+C 停止');
   }
 
