@@ -3,8 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Baton 控制台</title>
+<link rel="icon" href="data:,">
+  <title>Baton 控制台</title>
 <link rel="stylesheet" href="./style.css">
+<!-- Prism 同步加载：workbench 是动态 import，必须在它之前挂上 window.Prism -->
+<script src="./vendor/prism-1.30.js"></script>
 </head>
 <body>
 <header class="topbar">
@@ -13,6 +16,7 @@
   <button id="wsAdd" class="ghost icon" type="button" title="纳管一个新目录">+</button>
   <span class="meta" id="meta">加载中…</span>
   <button id="refresh" class="ghost" type="button">刷新</button>
+  <button id="settingsBtn" class="ghost icon" type="button" title="设置（Ctrl+,）">⚙</button>
 </header>
 
 <div class="wsrow" id="wsrow" hidden>
@@ -21,7 +25,22 @@
 </div>
 
 <main class="shell">
+  <aside class="tree" id="tree" aria-label="文件树"></aside>
+  <div class="splitter" data-split="tree" role="separator" aria-orientation="vertical"></div>
+
+  <section class="workarea">
+    <div class="preview" id="preview">
+      <div class="preview-empty" id="previewEmpty">从左侧选择文件</div>
+    </div>
+    <div class="splitter-h" data-split="term" role="separator" aria-orientation="horizontal" hidden></div>
+    <div class="terminal" id="terminal" hidden></div>
+  </section>
+
+  <div class="splitter" data-split="preview" role="separator" aria-orientation="vertical"></div>
+
   <aside class="contacts" id="contacts" aria-label="会话列表"></aside>
+
+  <div class="splitter" data-split="contacts" role="separator" aria-orientation="vertical"></div>
 
   <section class="chat">
     <header class="chat-head" id="chatHead"></header>
@@ -31,11 +50,12 @@
       <textarea id="msg" rows="1" placeholder="发到群聊（Enter 复制，Shift+Enter 换行）"></textarea>
       <button id="send" class="send" type="button">发送</button>
     </footer>
+    <nav class="minimap" id="minimap" aria-label="用户消息定位"></nav>
   </section>
-
-  <nav class="minimap" id="minimap" aria-label="用户消息定位"></nav>
 </main>
 
+
 <script type="module" src="./js/app.js"></script>
+<script type="module" src="./js/workbench.js"></script>
 </body>
 </html>

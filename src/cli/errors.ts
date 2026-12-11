@@ -19,6 +19,7 @@ const USER_MESSAGES: Record<ErrorCode, string> = {
   BATON_E_ADAPTER_WRITE: '写入目标工具失败',
   BATON_E_STREAM_UNREADABLE: '会话文件不可读',
   BATON_E_STREAM_CURSOR_STALE: '游标已失效，请重新加载',
+  BATON_E_FILE_STALE: '文件已被外部修改，请先重载',
   BATON_E_INTERNAL: '内部错误',
 };
 

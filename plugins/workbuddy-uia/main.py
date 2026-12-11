@@ -13,9 +13,16 @@ import time
 import uiautomation as auto
 
 PROTOCOL = 1
-VERSION = "0.3.0"
-APP_EXE = "WorkBuddy-app.exe"
-WINDOW_HINT = "WorkBuddy"
+VERSION = "0.4.0"
+
+# 可激活的桌面端。exe 用于精确匹配，hint 是窗口标题兜底（浏览器里也可能出现同名标签）
+AGENTS = {
+    "workbuddy": {"exe": "WorkBuddy-app.exe", "hint": "WorkBuddy"},
+    "dsh": {"exe": "DeepSeek Harness.exe", "hint": "DeepSeek"},
+    "datalens": {"exe": "datalens.exe", "hint": "DataLens"},
+}
+APP_EXE = AGENTS["workbuddy"]["exe"]
+WINDOW_HINT = AGENTS["workbuddy"]["hint"]
 
 # 内嵌在 WorkBuddy 里的 Baton 控制台预览本身也是 DocumentControl，
 # 它的输入框会被误当成交互框，必须按文档名排除。
@@ -64,19 +71,23 @@ def exe_name(pid):
         kernel32.CloseHandle(handle)
 
 
-def candidate_windows():
-    """按进程名优先、窗口名兜底，返回所有可能的 WorkBuddy 主窗口。"""
+def candidate_windows(agent="workbuddy"):
+    """按进程名优先、窗口名兜底，返回该智能体的主窗口列表。"""
+    spec = AGENTS.get(agent, AGENTS["workbuddy"])
+    want_exe = spec["exe"].lower()
+    hint = spec["hint"]
     root = auto.GetRootControl()
     by_exe, by_name = [], []
     for win in root.GetChildren():
         if not (win.Name or ""):
             continue
         name = win.Name
-        if exe_name(win.ProcessId).lower() == APP_EXE.lower():
+        exe = exe_name(win.ProcessId).lower()
+        if exe == want_exe:
             by_exe.append(win)
-        elif WINDOW_HINT in name and win.ClassName == "Chrome_WidgetWin_1":
-            # 浏览器标签页标题里也可能出现 WorkBuddy，排除掉浏览器进程
-            if exe_name(win.ProcessId).lower().endswith(".exe") and "chrome" not in exe_name(win.ProcessId).lower() and "msedge" not in exe_name(win.ProcessId).lower():
+        elif hint in name and win.ClassName == "Chrome_WidgetWin_1":
+            # 浏览器标签页标题里也可能出现同名，排除掉浏览器进程
+            if "chrome" not in exe and "msedge" not in exe:
                 by_name.append(win)
     return by_exe if by_exe else by_name
 
@@ -170,6 +181,27 @@ def activate(win):
         pass
     time.sleep(0.15)
     return foreground_is(win)
+
+
+def handle_focus(params):
+    """把目标智能体的桌面窗口切到前台。只做激活，不注入任何输入。"""
+    agent = params.get("agent", "workbuddy")
+    if agent not in AGENTS:
+        return err("ADAPTER_BAD_REQUEST", "未知的智能体 %s" % agent, {"agent": agent})
+
+    windows = candidate_windows(agent)
+    if not windows:
+        return err("ADAPTER_NOT_FOUND", "未找到 %s 的窗口" % agent,
+                   {"agent": agent, "exe": AGENTS[agent]["exe"]})
+
+    win = windows[0]
+    activated = activate(win)
+    return ok({
+        "agent": agent,
+        "title": win.Name,
+        "pid": win.ProcessId,
+        "activated": activated,
+    })
 
 
 def wait_cleared(value_pattern, text, timeout=2.0):
@@ -273,7 +305,7 @@ def handle_write(params):
 
 
 def main():
-    handlers = {"probe": handle_probe, "write": handle_write}
+    handlers = {"probe": handle_probe, "write": handle_write, "focus": handle_focus}
     for line in sys.stdin:
         line = line.strip()
         if not line:

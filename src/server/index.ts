@@ -8,13 +8,18 @@ import { handleWorkspaceRequest, resolveWorkspacePath } from './routes/workspace
 import { handleViewRequest } from './routes/views.js';
 import { HTTP_STATUS, type ErrorCode } from '../shared/codes.js';
 import { runTask, status as cliStatus } from '../adapters/codebuddy-cli/index.js';
-import type { UiaAdapter } from './plugin.js';
+import { isAgentKey } from '../ports/channel.js';
+import type { ChannelRegistry } from '../channels/registry.js';
+import { MIME, readBody, sendError, sendJson } from './http-util.js';
+import { handleFsRequest } from './routes/fs.js';
+import { handleFocusRequest } from './routes/focus.js';
 
 export interface ServerOptions {
   readonly port: number;
   readonly projectRoot: string;
   readonly uiDir: string;
-  readonly adapter: UiaAdapter;
+  /** 发送通道注册表；每个 agent 一条主通道 + 剪贴板降级 */
+  readonly channels: ChannelRegistry;
   readonly token?: string | undefined;
 }
 
@@ -26,49 +31,6 @@ export interface RunningServer {
   close(): Promise<void>;
 }
 
-const MIME: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-};
-
-const MAX_BODY_BYTES = 64 * 1024;
-
-async function readBody(req: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const buf = chunk as Buffer;
-    size += buf.length;
-    if (size > MAX_BODY_BYTES) throw new Error('请求体超过 64KB');
-    chunks.push(buf);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  const payload = JSON.stringify(body);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-  });
-  res.end(payload);
-}
-
-function sendError(
-  res: ServerResponse,
-  status: number,
-  code: string,
-  message: string,
-  detail?: unknown,
-): void {
-  const error: Record<string, unknown> = { code, message };
-  if (detail !== undefined) error.detail = detail;
-  sendJson(res, status, { error });
-}
 
 /** 解析并防路径穿越：结果必须落在 uiDir 之内 */
 function resolveStatic(uiDir: string, urlPath: string): string | null {
@@ -88,7 +50,11 @@ async function serveStatic(uiDir: string, urlPath: string, res: ServerResponse):
     const body = await readFile(full);
     res.writeHead(200, {
       'Content-Type': MIME[extname(full)] ?? 'application/octet-stream',
-      'Cache-Control': 'no-store',
+      // no-store 之外再压一层：WebView2 对 127.0.0.1 的空缓存偶有残留，
+      // 加 Pragma/Expires 让「改了 ui 却看到旧页面」这件事不再复发
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+      Pragma: 'no-cache',
+      Expires: '0',
     });
     res.end(body);
     return true;
@@ -138,6 +104,12 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       sendError(res, 401, 'BATON_E_AUTH', 'token 无效');
       return;
     }
+
+    // 工作区文件读写（list/read/stat/write），路径沙箱在路由内做
+    if (await handleFsRequest(url, req, res, options.projectRoot)) return;
+
+    // 把智能体桌面窗口切到前台（双击左侧好友触发）
+    if (await handleFocusRequest(url, req, res, options.projectRoot)) return;
 
     if (url.pathname === '/api/v1/dispatch' && req.method === 'POST') {
       if (process.env.BATON_ENABLE_DISPATCH !== '1') {
@@ -190,25 +162,35 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         sendError(res, 400, 'BATON_E_USAGE', '请求体不是合法 JSON');
         return;
       }
-      const textLen = typeof parsed.text === 'string' ? parsed.text.length : 0;
-      if (textLen === 0) {
+      const text = typeof parsed.text === 'string' ? parsed.text : '';
+      if (text.length === 0) {
         sendError(res, 400, 'BATON_E_USAGE', 'text 不能为空');
         return;
       }
-      if (!options.adapter.capabilities().write) {
-        // 目标应用忽略合成输入，强行写入会破坏其编辑器状态（见 ADR-016）。
-        // 降级为剪贴板：由前端复制，用户粘贴一次即可。
-        sendJson(res, 200, { ok: true, mode: 'clipboard', chars: textLen });
+      const agent = typeof parsed.agent === 'string' ? parsed.agent : 'workbuddy';
+      if (!isAgentKey(agent)) {
+        sendError(res, 400, 'BATON_E_USAGE', 'agent 必须是 workbuddy / dsh / datalens');
         return;
       }
+
+      const channel = options.channels.resolve(agent);
+      const submit = parsed.submit !== false;
       try {
-        const out = await options.adapter.write(parsed.text as string, parsed.submit !== false);
-        sendJson(res, 200, { ok: true, mode: 'inject', submitted: out.submitted, chars: out.chars });
+        const result = await channel.send({ agent, text, submit });
+        // accepted=false 表示走了剪贴板降级：前端据此提示用户粘贴
+        sendJson(res, 200, { ok: true, ...result });
       } catch (error) {
-        const failure = error as { code?: string; message?: string; detail?: unknown };
-        const code = failure.code ?? 'BATON_E_ADAPTER_UNAVAILABLE';
-        sendError(res, HTTP_STATUS[code as ErrorCode] ?? 503, code, failure.message ?? '适配器调用失败', failure.detail);
+        const message = error instanceof Error ? error.message : '通道投递失败';
+        // ACP 不可用（未安装 / 未登录 / 进程崩溃）不该让用户连文本都拿不到：
+        // 自动退到剪贴板，把原因带回前端
+        const degraded = await options.channels.fallback(agent).send({ agent, text, submit });
+        sendJson(res, 200, { ok: true, ...degraded, degradedReason: message });
       }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/channels' && req.method === 'GET') {
+      sendJson(res, 200, { ok: true, channels: options.channels.describe() });
       return;
     }
 
@@ -277,7 +259,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     token,
     url: `http://127.0.0.1:${actualPort}/?token=${token}`,
     close: async () => {
-      await options.adapter.close();
+      await options.channels.closeAll();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
       });

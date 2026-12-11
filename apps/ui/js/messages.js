@@ -1,4 +1,5 @@
 import { escapeHtml as esc } from './contacts.js';
+import { renderMarkdown } from './markdown.js';
 
 /**
  * 消息流：提问右对齐、回复左对齐、工具调用折叠成卡片。
@@ -7,15 +8,6 @@ import { escapeHtml as esc } from './contacts.js';
  */
 
 const KIND_LABEL = { mod: '修改', cmd: '命令', read: '读取' };
-
-/** 极简 Markdown：先转义再加标记，顺序不能反，否则会引入 XSS */
-function md(text) {
-  let html = esc(text);
-  html = html.replace(/```([\s\S]*?)```/gu, (_m, code) => `<pre class="code">${String(code).trim()}</pre>`);
-  html = html.replace(/`([^`\n]+)`/gu, '<code>$1</code>');
-  html = html.replace(/\*\*([^*\n]+)\*\*/gu, '<strong>$1</strong>');
-  return html;
-}
 
 function clock(iso) {
   const d = new Date(iso);
@@ -62,7 +54,7 @@ function messageNode(message, index, previous) {
 
   if (message.role === 'user') {
     return `<div class="row me" id="${id}" data-msg="${index}">
-      <div class="col"><div class="bubble me">${md(message.text)}</div>
+      <div class="col"><div class="bubble me">${renderMarkdown(message.text)}</div>
       <div class="stamp">${clock(message.ts)}</div></div></div>`;
   }
 
@@ -71,7 +63,7 @@ function messageNode(message, index, previous) {
     ? ''
     : `<div class="author"><span class="avatar small" data-agent="${esc(message.agent)}">${esc(message.agent.slice(0, 1))}</span>${esc(message.agent)}<span class="stamp">${clock(message.ts)}</span></div>`;
   return `<div class="row" id="${id}" data-msg="${index}">
-    <div class="col">${head}<div class="bubble">${md(message.text)}</div></div></div>`;
+    <div class="col" data-agent="${esc(message.agent)}">${head}<div class="bubble">${renderMarkdown(message.text)}</div></div></div>`;
 }
 
 /** 把消息、系统提示、冲突横幅按时间排成一条流 */

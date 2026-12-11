@@ -1,0 +1,654 @@
+#!/usr/bin/env node
+/**
+ * 编辑器纯逻辑检查。只测不碰 DOM 的层：model.js 与 linemap.js。
+ *
+ * 为什么放在 scripts 而不是 test：tsconfig 只 include src/test 的 .ts，
+ * 前端是原生 ESM .js，与 TypeScript 测试链分开跑。这里用 node:assert 兜底。
+ */
+import assert from 'node:assert/strict';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  comparePos, joinLines, normalizeSelection, offsetOf, posOf,
+  removeSelection, sliceSelection, splitText,
+} from '../apps/ui/js/editor/model.js';
+import { createLineMap } from '../apps/ui/js/editor/linemap.js';
+import { createHistory } from '../apps/ui/js/editor/history.js';
+import { createCommands } from '../apps/ui/js/editor/commands.js';
+import {
+  autoIndentFor, copyLinesDown, copyLinesUp, deleteLines, diffRange, indentForEnter, indentLines,
+  insertLinesAt, leadingWhitespace, leftPartForEnter, moveLinesDown, moveLinesUp,
+  outdentLines, PAIRS, shouldCloseQuote,
+} from '../apps/ui/js/editor/textops.js';
+import {
+  buildMatcher, findMatches, firstMatchAfter, replaceAllMatches, replaceOneMatch,
+} from '../apps/ui/js/editor/search.js';
+
+let passed = 0;
+let total = 0;
+function check(name, fn) {
+  total += 1;
+  try {
+    fn();
+    passed += 1;
+  } catch (error) {
+    console.error(`✗ ${name}\n  ${error.message}`);
+    process.exitCode = 1;
+  }
+}
+
+// ── splitText / joinLines ─────────────────────────────
+check('CRLF：模型不含 \\r 且字节还原', () => {
+  const src = 'const a = 1;\r\nconst b = 2;\r\n';
+  const { eol, lines } = splitText(src);
+  assert.equal(eol, '\r\n');
+  assert.equal(lines.some((l) => l.includes('\r')), false);
+  assert.equal(joinLines(lines, eol), src);
+});
+
+check('LF：不引入 \\r', () => {
+  const src = 'a\nb\n';
+  const { eol, lines } = splitText(src);
+  assert.equal(eol, '\n');
+  assert.equal(joinLines(lines, eol), src);
+});
+
+check('空文件 → 单行空串', () => {
+  const { lines } = splitText('');
+  assert.deepEqual(lines, ['']);
+});
+
+// ── 位置比较与方向 ────────────────────────────────────
+check('comparePos 跨行优先', () => {
+  assert.equal(comparePos({ line: 1, ch: 9 }, { line: 2, ch: 0 }), -1);
+  assert.equal(comparePos({ line: 2, ch: 0 }, { line: 2, ch: 1 }), -1);
+  assert.equal(comparePos({ line: 2, ch: 1 }, { line: 2, ch: 1 }), 0);
+  assert.equal(comparePos({ line: 3, ch: 0 }, { line: 2, ch: 99 }), 1);
+});
+
+check('normalizeSelection 保留方向信息', () => {
+  const reversed = { anchor: { line: 5, ch: 3 }, head: { line: 1, ch: 2 } };
+  const n = normalizeSelection(reversed);
+  assert.deepEqual(n.anchor, { line: 1, ch: 2 });
+  assert.deepEqual(n.head, { line: 5, ch: 3 });
+  // 原始对象不被改写
+  assert.equal(reversed.anchor.line, 5);
+});
+
+// ── 偏移互逆 ──────────────────────────────────────────
+check('offsetOf / posOf 互逆', () => {
+  const { lines } = splitText('abc\nde\nfghij');
+  const positions = [
+    { line: 0, ch: 0 }, { line: 0, ch: 3 }, { line: 1, ch: 0 },
+    { line: 1, ch: 2 }, { line: 2, ch: 5 },
+  ];
+  for (const p of positions) {
+    assert.deepEqual(posOf(lines, offsetOf(lines, p)), p);
+  }
+});
+
+check('posOf 越界落到末尾', () => {
+  const { lines } = splitText('ab\ncd');
+  assert.deepEqual(posOf(lines, 9999), { line: 1, ch: 2 });
+  assert.deepEqual(posOf(lines, 0), { line: 0, ch: 0 });
+});
+
+// ── 选区切片 ──────────────────────────────────────────
+check('跨行切片含中间整行', () => {
+  const { lines } = splitText('aaa\nbbb\nccc\nddd');
+  const sel = { anchor: { line: 0, ch: 1 }, head: { line: 2, ch: 2 } };
+  assert.equal(sliceSelection(lines, sel), 'aa\nbbb\ncc');
+});
+
+check('反向选区切片与正向一致', () => {
+  const { lines } = splitText('aaa\nbbb');
+  const forward = { anchor: { line: 0, ch: 1 }, head: { line: 1, ch: 1 } };
+  const backward = { anchor: { line: 1, ch: 1 }, head: { line: 0, ch: 1 } };
+  assert.equal(sliceSelection(lines, backward), sliceSelection(lines, forward));
+});
+
+check('同行切片', () => {
+  const { lines } = splitText('hello');
+  assert.equal(sliceSelection(lines, { anchor: { line: 0, ch: 1 }, head: { line: 0, ch: 3 } }), 'el');
+});
+
+// ── 删选区 ────────────────────────────────────────────
+check('removeSelection 合并首尾行', () => {
+  const { lines } = splitText('aaa\nbbb\nccc');
+  const sel = { anchor: { line: 0, ch: 1 }, head: { line: 2, ch: 1 } };
+  const r = removeSelection(lines, sel);
+  // 首行留 'a'，末行留 'cc'，中间行整行删除 → 'acc'
+  assert.deepEqual(r.lines, ['acc']);
+  assert.deepEqual(r.caret, { line: 0, ch: 1 });
+  assert.equal(r.removed, 'aa\nbbb\nc');
+});
+
+check('removeSelection 不改动原数组', () => {
+  const { lines } = splitText('abc\ndef');
+  const before = [...lines];
+  removeSelection(lines, { anchor: { line: 0, ch: 0 }, head: { line: 1, ch: 0 } });
+  assert.deepEqual(lines, before);
+});
+
+// ── 行映射 ────────────────────────────────────────────
+check('linemap 恒等映射', () => {
+  const map = createLineMap(5);
+  assert.equal(map.visualCount, 5);
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(map.toVisual(i), i);
+    assert.equal(map.toDoc(i), i);
+  }
+  assert.equal(map.isIdentity(), true);
+  map.resize(3);
+  assert.equal(map.visualCount, 3);
+});
+
+// ── 撤销栈 ────────────────────────────────────────────
+function tx(kind, from, before, after, time) {
+  return {
+    from, removed: [before], inserted: [after], kind, time,
+    caretBefore: { line: from, ch: 0 }, caretAfter: { line: from, ch: after.length },
+  };
+}
+
+check('push 后 undo 返回该事务，再 undo 返回 null', () => {
+  const h = createHistory();
+  h.push(tx('type', 0, 'a', 'ab', 1000));
+  assert.equal(h.canUndo(), true);
+  assert.equal(h.undo().inserted[0], 'ab');
+  assert.equal(h.canUndo(), false);
+  assert.equal(h.undo(), null);
+});
+
+check('同 kind 同 from 且间隔 < 400ms → 合并为一步', () => {
+  const h = createHistory();
+  let text = '';
+  // 模拟逐字输入 10 次，每次间隔 50ms
+  for (let i = 0; i < 10; i += 1) {
+    const before = text;
+    text += 'x';
+    h.push(tx('type', 3, before, text, 1000 + i * 50));
+  }
+  assert.equal(h.depth(), 1, '应合并成 1 步');
+  const one = h.undo();
+  assert.equal(one.removed[0], '', '撤销应回到最初的空串');
+  assert.equal(one.inserted[0], 'xxxxxxxxxx');
+});
+
+check('间隔超过 mergeWindow → 不合并', () => {
+  const h = createHistory();
+  h.push(tx('type', 0, '', 'a', 1000));
+  h.push(tx('type', 0, 'a', 'ab', 1500)); // 500ms > 400ms
+  assert.equal(h.depth(), 2);
+});
+
+check('不同 kind 不合并', () => {
+  const h = createHistory();
+  h.push(tx('type', 0, '', 'a', 1000));
+  h.push(tx('indent', 0, 'a', '  a', 1050));
+  assert.equal(h.depth(), 2);
+});
+
+check('不同行不合并', () => {
+  const h = createHistory();
+  h.push(tx('type', 0, '', 'a', 1000));
+  h.push(tx('type', 1, '', 'b', 1050));
+  assert.equal(h.depth(), 2);
+});
+
+check('undo 后 push 新编辑 → redo 失效', () => {
+  const h = createHistory();
+  h.push(tx('type', 0, '', 'a', 1000));
+  h.undo();
+  h.push(tx('type', 0, '', 'b', 2000));
+  assert.equal(h.canRedo(), false);
+  assert.equal(h.redo(), null);
+});
+
+check('redo 重放被撤销的事务', () => {
+  const h = createHistory();
+  h.push(tx('type', 0, 'a', 'ab', 1000));
+  h.undo();
+  const again = h.redo();
+  assert.equal(again.inserted[0], 'ab');
+});
+
+check('超过上限丢弃最旧事务', () => {
+  const h = createHistory({ limit: 200 });
+  for (let i = 0; i < 205; i += 1) {
+    // kind 用不同值避免被合并
+    h.push(tx(`k${i}`, 0, `old${i}`, `new${i}`, 1000 + i * 1000));
+  }
+  assert.equal(h.depth(), 200);
+});
+
+check('多行事务结构正确', () => {
+  const h = createHistory();
+  h.push({
+    from: 2, removed: ['row2'], inserted: ['head', 'tail'],
+    caretBefore: { line: 2, ch: 3 }, caretAfter: { line: 3, ch: 0 },
+    kind: 'split', time: 1000,
+  });
+  assert.deepEqual(h.undo().removed, ['row2']);
+});
+
+// ── 命令表 ────────────────────────────────────────────
+function key(k, { ctrl = false, shift = false, alt = false } = {}) {
+  return { key: k, ctrlKey: ctrl, shiftKey: shift, altKey: alt, metaKey: false };
+}
+
+check('Ctrl+Z 命中并执行', () => {
+  let hit = 0;
+  const c = createCommands().register('undo', { run: () => { hit += 1; }, when: 'editor' });
+  c.bind('Ctrl+Z', 'undo');
+  assert.equal(c.handle(key('z', { ctrl: true }), { when: 'editor' }), true);
+  assert.equal(hit, 1);
+});
+
+check('缺 Ctrl 不命中（普通 z 要留给输入）', () => {
+  let hit = 0;
+  const c = createCommands().register('undo', { run: () => { hit += 1; } });
+  c.bind('Ctrl+Z', 'undo');
+  assert.equal(c.handle(key('z'), { when: 'editor' }), false);
+  assert.equal(hit, 0);
+});
+
+check('多一个 Shift 不命中（Ctrl+Z 与 Ctrl+Shift+Z 不许串）', () => {
+  const c = createCommands()
+    .register('undo', { run: () => {} })
+    .register('redo', { run: () => {} })
+    .bind('Ctrl+Z', 'undo')
+    .bind('Ctrl+Shift+Z', 'redo');
+  let ran = '';
+  c.register('undo', { run: () => { ran = 'undo'; } });
+  c.register('redo', { run: () => { ran = 'redo'; } });
+  assert.equal(c.handle(key('z', { ctrl: true, shift: true }), { when: 'editor' }), true);
+  assert.equal(ran, 'redo');
+});
+
+check('when 不匹配时不执行', () => {
+  let hit = 0;
+  const c = createCommands().register('undo', { run: () => { hit += 1; }, when: 'editor' });
+  c.bind('Ctrl+Z', 'undo');
+  assert.equal(c.handle(key('z', { ctrl: true }), { when: 'findOpen' }), false);
+  assert.equal(hit, 0);
+});
+
+// ── 缩进与配对 ────────────────────────────────────────
+check('leadingWhitespace 只取前导空格/tab', () => {
+  assert.equal(leadingWhitespace('    foo'), '    ');
+  assert.equal(leadingWhitespace('\t\tbar'), '\t\t');
+  assert.equal(leadingWhitespace('no-indent'), '');
+  assert.equal(leadingWhitespace(''), '');
+});
+
+check('indentLines 每行加 N 空格，空行跳过', () => {
+  const lines = ['foo', '', '  bar'];
+  const out = indentLines(lines, 0, 2, 2);
+  assert.deepEqual(out, ['  foo', '', '    bar']);
+  // 空行不加尾随空白，否则保存后 git diff 脏
+  assert.equal(out[1], '');
+});
+
+check('indentLines 不改原数组', () => {
+  const lines = ['foo'];
+  indentLines(lines, 0, 0, 2);
+  assert.deepEqual(lines, ['foo']);
+});
+
+check('outdentLines 删到上一个 tab 停位', () => {
+  const lines = ['    a', '   b', '  c', ' d', 'e'];
+  const out = outdentLines(lines, 0, 4, 2);
+  // 4→2；3→2（删 1）；2→0（删 2）；1→0（删 1）；0 不变
+  assert.deepEqual(out, ['  a', '  b', 'c', 'd', 'e']);
+});
+
+check('outdentLines 遇到 \\t 只删一个字符', () => {
+  const out = outdentLines(['\tfoo'], 0, 0, 2);
+  assert.deepEqual(out, ['foo']);
+});
+
+check('outdentLines 空行不动', () => {
+  const out = outdentLines(['   ', '  x'], 0, 1, 2);
+  assert.deepEqual(out, ['   ', 'x']);
+});
+
+check('autoIndentFor 沿用前导空白', () => {
+  assert.equal(autoIndentFor('  const a = 1;', 2), '  ');
+  assert.equal(autoIndentFor('', 2), '');
+});
+
+check('autoIndentFor 开括号/冒号后加一层', () => {
+  assert.equal(autoIndentFor('  if (x) {', 2), '    ');
+  assert.equal(autoIndentFor('  arr = [', 2), '    ');
+  assert.equal(autoIndentFor('  key:', 2), '    ');
+});
+
+check('autoIndentFor 闭合符不加层', () => {
+  assert.equal(autoIndentFor('  }', 2), '  ');
+  assert.equal(autoIndentFor('  );', 2), '  ');
+});
+
+check('autoIndentFor 只看到光标左侧内容', () => {
+  // 光标在 `(` 之后、`)` 之前，不应因右侧的 `)` 判为闭合
+  assert.equal(autoIndentFor('  fn(', 2), '    ');
+});
+
+check('indentForEnter 行首回车用整行缩进（不是空串）', () => {
+  // 实测踩过：光标在行首按 Enter，新行丢了缩进、原行还被清空
+  assert.equal(indentForEnter('  if (x) {', 0, 2), '  ');
+  assert.equal(indentForEnter('    const a = 1;', 0, 2), '    ');
+  assert.equal(indentForEnter('no-indent', 0, 2), '');
+});
+
+check('indentForEnter 行尾回车按左侧内容判断', () => {
+  assert.equal(indentForEnter('  if (x) {', 10, 2), '    ');
+  assert.equal(indentForEnter('  const a = 1;', 14, 2), '  ');
+});
+
+check('indentForEnter 行中间回车：左侧以括号结尾要加层', () => {
+  assert.equal(indentForEnter('  fn(a, b)', 5, 2), '    '); // '  fn(' 结尾是 (
+  assert.equal(indentForEnter('  fn(a, b)', 4, 2), '  ');   // '  fn' 普通行
+});
+
+check('leftPartForEnter 行首回车保留前导空白', () => {
+  assert.equal(leftPartForEnter('  if (x)', 0), '  ');
+  assert.equal(leftPartForEnter('  if (x)', 9), '  if (x)');
+  assert.equal(leftPartForEnter('no-indent', 0), '');
+});
+
+check('配对表', () => {
+  assert.equal(PAIRS['('], ')');
+  assert.equal(PAIRS['{'], '}');
+  assert.equal(PAIRS['['], ']');
+  assert.equal(PAIRS['"'], '"');
+  assert.equal(PAIRS[')'], undefined);
+});
+
+check('引号闭合条件：后面是词字符就不补', () => {
+  assert.equal(shouldCloseQuote(undefined), true); // 行尾
+  assert.equal(shouldCloseQuote(' '), true);
+  assert.equal(shouldCloseQuote(')'), true);
+  assert.equal(shouldCloseQuote('a'), false); // don't → 不补
+});
+
+// ── 查找匹配 ──────────────────────────────────────────
+check('普通查询里的正则特殊字符会被转义', () => {
+  const m = buildMatcher('a.b', {});
+  const hits = findMatches(['a.b axb'], m);
+  assert.equal(hits.length, 1, '只看 a.b，不该命中 axb');
+  assert.deepEqual(hits[0], { line: 0, ch: 0, len: 3 });
+});
+
+check('大小写开关', () => {
+  assert.equal(findMatches(['Abc abc'], buildMatcher('abc', {})).length, 2);
+  assert.equal(findMatches(['Abc abc'], buildMatcher('abc', { caseSensitive: true })).length, 1);
+});
+
+check('全词匹配', () => {
+  const lines = ['foo foobar foo'];
+  assert.equal(findMatches(lines, buildMatcher('foo', {})).length, 3);
+  assert.equal(findMatches(lines, buildMatcher('foo', { wholeWord: true })).length, 2);
+});
+
+check('正则模式', () => {
+  const hits = findMatches(['a1 b22 c333'], buildMatcher('\\d+', { regex: true }));
+  assert.equal(hits.length, 3);
+  assert.equal(hits[2].len, 3);
+});
+
+check('非法正则返回 null 而不抛', () => {
+  assert.equal(buildMatcher('([', { regex: true }), null);
+  assert.equal(buildMatcher('', {}), null);
+});
+
+check('空查询返回 null', () => {
+  assert.equal(buildMatcher('', {}), null);
+});
+
+check('空匹配（a*）不死循环', () => {
+  const hits = findMatches(['bbb'], buildMatcher('a*', { regex: true }));
+  assert.deepEqual(hits, []);
+});
+
+check('结果上限生效', () => {
+  const lines = Array.from({ length: 30 }, () => 'x x x x');
+  const hits = findMatches(lines, buildMatcher('x', {}), 50);
+  assert.equal(hits.length, 50);
+});
+
+check('firstMatchAfter 从光标之后开始，找不到就回绕', () => {
+  const matches = [
+    { line: 0, ch: 2, len: 1 },
+    { line: 5, ch: 0, len: 1 },
+    { line: 9, ch: 3, len: 1 },
+  ];
+  assert.equal(firstMatchAfter(matches, { line: 0, ch: 0 }), 0);
+  assert.equal(firstMatchAfter(matches, { line: 0, ch: 3 }), 1);
+  assert.equal(firstMatchAfter(matches, { line: 7, ch: 0 }), 2);
+  assert.equal(firstMatchAfter(matches, { line: 20, ch: 0 }), 0, '越过末尾要回绕');
+  assert.equal(firstMatchAfter([], { line: 0, ch: 0 }), -1);
+});
+
+check('replaceAllMatches 计数并替换', () => {
+  const r = replaceAllMatches(['foo bar foo', 'baz foo'], buildMatcher('foo', {}), 'X');
+  assert.equal(r.count, 3);
+  assert.deepEqual(r.lines, ['X bar X', 'baz X']);
+});
+
+check('replaceAllMatches 支持 $1 捕获组', () => {
+  const r = replaceAllMatches(['a1 b22'], buildMatcher('([a-z])(\\d+)', { regex: true }), '$2$1');
+  assert.deepEqual(r.lines, ['1a 22b']);
+});
+
+check('replaceAllMatches 无匹配时原样返回', () => {
+  const r = replaceAllMatches(['abc'], buildMatcher('zzz', {}), 'X');
+  assert.equal(r.count, 0);
+  assert.deepEqual(r.lines, ['abc']);
+});
+
+check('replaceOneMatch 按坐标只换一处', () => {
+  assert.equal(replaceOneMatch('foo foo', 'X', 4, 3), 'foo X');
+  assert.equal(replaceOneMatch('foo foo', 'X', 0, 3), 'X foo');
+});
+
+// ── 行操作 ────────────────────────────────────────────
+check('diffRange 中间单行替换', () => {
+  assert.deepEqual(diffRange(['a', 'b', 'c'], ['a', 'x', 'c']), {
+    start: 1, removedCount: 1, insertedCount: 1,
+  });
+});
+
+check('diffRange 纯插入', () => {
+  assert.deepEqual(diffRange(['a', 'b'], ['a', 'b', 'c']), {
+    start: 2, removedCount: 0, insertedCount: 1,
+  });
+});
+
+check('diffRange 纯删除', () => {
+  assert.deepEqual(diffRange(['a', 'b', 'c'], ['a', 'c']), {
+    start: 1, removedCount: 1, insertedCount: 0,
+  });
+});
+
+check('diffRange 无变化', () => {
+  const r = diffRange(['a', 'b'], ['a', 'b']);
+  assert.equal(r.removedCount, 0);
+  assert.equal(r.insertedCount, 0);
+});
+
+check('diffRange 首行插入（撤销要能还原到最前）', () => {
+  assert.deepEqual(diffRange(['a', 'b'], ['x', 'a', 'b']), {
+    start: 0, removedCount: 0, insertedCount: 1,
+  });
+});
+
+check('moveLinesUp 单行上移', () => {
+  const r = moveLinesUp(['a', 'b', 'c'], 1, 1);
+  assert.deepEqual(r.lines, ['b', 'a', 'c']);
+  assert.equal(r.from, 0);
+  assert.equal(r.to, 0);
+});
+
+check('moveLinesUp 首行不动（返回同一引用）', () => {
+  const lines = ['a', 'b'];
+  const r = moveLinesUp(lines, 0, 0);
+  assert.equal(r.lines, lines);
+});
+
+check('moveLinesUp 整块上移保持块内顺序', () => {
+  const r = moveLinesUp(['a', 'b', 'c', 'd'], 1, 2);
+  assert.deepEqual(r.lines, ['b', 'c', 'a', 'd']);
+  assert.equal(r.from, 0);
+  assert.equal(r.to, 1);
+});
+
+check('moveLinesDown 末行不动', () => {
+  const lines = ['a', 'b'];
+  assert.equal(moveLinesDown(lines, 1, 1).lines, lines);
+});
+
+check('moveLinesDown 块下移', () => {
+  const r = moveLinesDown(['a', 'b', 'c'], 0, 1);
+  assert.deepEqual(r.lines, ['c', 'a', 'b']);
+  assert.equal(r.from, 1);
+  assert.equal(r.to, 2);
+});
+
+check('copyLinesUp 选区落在副本上', () => {
+  const r = copyLinesUp(['a', 'b', 'c'], 1, 1);
+  assert.deepEqual(r.lines, ['a', 'b', 'b', 'c']);
+  assert.equal(r.from, 1);
+  assert.equal(r.to, 1);
+});
+
+check('copyLinesDown 选区落在副本上', () => {
+  const r = copyLinesDown(['a', 'b', 'c'], 1, 1);
+  assert.deepEqual(r.lines, ['a', 'b', 'b', 'c']);
+  assert.equal(r.from, 2);
+  assert.equal(r.to, 2);
+});
+
+check('deleteLines 删多行', () => {
+  const r = deleteLines(['a', 'b', 'c', 'd'], 1, 2);
+  assert.deepEqual(r.lines, ['a', 'd']);
+  assert.equal(r.from, 1);
+});
+
+check('deleteLines 删光时留一个空行', () => {
+  const r = deleteLines(['a'], 0, 0);
+  assert.deepEqual(r.lines, ['']);
+  assert.equal(r.from, 0);
+});
+
+check('insertLinesAt 插入空行', () => {
+  const r = insertLinesAt(['a', 'b'], 1, 2);
+  assert.deepEqual(r.lines, ['a', '', '', 'b']);
+  assert.equal(r.from, 1);
+  assert.equal(r.to, 1);
+});
+
+check('行操作不改原数组', () => {
+  const lines = ['a', 'b', 'c'];
+  moveLinesUp(lines, 1, 1);
+  copyLinesDown(lines, 0, 0);
+  deleteLines(lines, 0, 0);
+  assert.deepEqual(lines, ['a', 'b', 'c']);
+});
+
+console.log(`编辑器纯逻辑检查：${passed}/${total} 项通过`);
+
+// ── 结构审查：导入一致性 ──────────────────────────────
+// 跨模块改动最容易静默出错的地方：删了/改名了一个导出，导入方在浏览器里
+// 才炸，而 Node 断言与 tsc 都看不见（apps/ui 不在 tsconfig 里）。
+// 每轮由 `npm run check` 自动跑，不必靠人工扫。
+const UI_ROOT = fileURLToPath(new URL('../apps/ui/js', import.meta.url));
+
+function listJs(dir) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) out.push(...listJs(full));
+    else if (name.endsWith('.js')) out.push(full);
+  }
+  return out;
+}
+
+function exportedNames(source) {
+  const names = new Set();
+  const declRe = /export\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z_$][\w$]*)/g;
+  for (const m of source.matchAll(declRe)) names.add(m[1]);
+  // export { a, b as c }
+  const listRe = /export\s*\{([^}]*)\}/g;
+  for (const m of source.matchAll(listRe)) {
+    for (const part of m[1].split(',')) {
+      const trimmed = part.trim();
+      if (trimmed === '') continue;
+      const alias = /\bas\s+([A-Za-z_$][\w$]*)$/.exec(trimmed);
+      names.add(alias === null ? trimmed : alias[1]);
+    }
+  }
+  return names;
+}
+
+let importProblems = 0;
+const files = listJs(UI_ROOT);
+const sources = new Map(files.map((f) => [f, readFileSync(f, 'utf8')]));
+
+for (const file of files) {
+  const source = sources.get(file);
+  const importRe = /import\s*(?:\{([^}]*)\}|\*\s+as\s+([A-Za-z_$][\w$]*))\s*from\s*'([^']+)'/g;
+  for (const m of source.matchAll(importRe)) {
+    const [, named, , spec] = m;
+    if (spec.startsWith('node:') || !spec.startsWith('.')) continue;
+    const target = resolve(dirname(file), spec);
+    const rel = file.slice(UI_ROOT.length + 1);
+    if (!existsSync(target)) {
+      console.error(`✗ ${rel}: 导入的文件不存在 → ${spec}`);
+      importProblems += 1;
+      continue;
+    }
+    if (named === undefined) continue;
+    const targetSource = sources.get(target) ?? readFileSync(target, 'utf8');
+    const available = exportedNames(targetSource);
+    for (const raw of named.split(',')) {
+      const item = raw.trim();
+      if (item === '') continue;
+      const symbol = item.split(/\s+as\s+/)[0].trim();
+      if (!available.has(symbol)) {
+        console.error(`✗ ${rel}: 导入了 ${symbol}，但 ${spec} 没有导出它`);
+        importProblems += 1;
+      }
+    }
+  }
+}
+
+if (importProblems === 0) {
+  console.log(`导入一致性：${files.length} 个前端模块全部匹配`);
+} else {
+  console.error(`导入一致性：${importProblems} 处不匹配`);
+  process.exitCode = 1;
+}
+
+// 未使用导入：只警告不失败（可能被同名变量/注释误判）
+const unused = [];
+for (const file of files) {
+  const source = sources.get(file);
+  for (const m of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*'[^']+'/g)) {
+    for (const raw of m[1].split(',')) {
+      const item = raw.trim();
+      if (item === '') continue;
+      const local = item.split(/\s+as\s+/).pop().trim();
+      const hits = (source.match(new RegExp(`\\b${local}\\b`, 'g')) ?? []).length;
+      if (hits <= 1) unused.push(`${file.slice(UI_ROOT.length + 1)}: ${local}`);
+    }
+  }
+}
+if (unused.length > 0) {
+  console.log(`未使用导入（提示）：\n  ${unused.join('\n  ')}`);
+} else {
+  console.log('未使用导入：无');
+}
+
+if (process.exitCode === 1) console.error('存在失败项');

@@ -1,6 +1,6 @@
 # Baton 文档中心
 
-Baton 是一个不接管执行、只同步项目事实的外挂层，让开发者在 WorkBuddy、dsh、Claude Code 之间切换时不丢上下文。
+Baton 是一个多 agent 双向控制台：读取 WorkBuddy、dsh、CaDt-DataLens 已保存的会话产物，按工作区整理成单聊与群聊，并可从界面把消息投递给目标工具。**不接管执行逻辑**，只负责传话与展示（定位以 `01-plan/PROJECT-PLAN.md` 的 V3 为准）。
 
 本目录是项目的**唯一事实来源**。代码与文档冲突时，以文档为准；需要偏离时先改文档并立 ADR，不允许两套并行。
 
@@ -20,7 +20,11 @@ Baton 是一个不接管执行、只同步项目事实的外挂层，让开发�
 | `30-engineering/CONVENTIONS.md`    | 命名、代码、提交、评审、测试、依赖、发布规范         | 生效       |
 | `40-decisions/DECISIONS.md`        | 架构决策记录（ADR），含已否决方案             | 持续追加     |
 | `50-design/FRONTEND.md`            | 桌面端形态、视觉 token、交互与快捷键          | 视觉部分有效，交互待调 |
+| **`50-design/EDITOR-CORE.md`**     | **编辑器内核：文档模型、选区、撤销栈、折叠行映射、命令体系、阶段验收** | **生效·实现依据** |
+| `50-design/WORKBENCH-PANEL.md`     | 四栏布局、`/fs/*` 契约、保存与冲突            | 生效（§2.1 方案已被 ADR-027 推翻） |
 | `90-research/INPUT-SYNC-SURVEY.md` | 四类输入同步方案调研与决策建议（含 CLI 发现） | 待决策 |
+| `90-research/SEND-PATH.md`         | 发送通道方案：ACP / PTY / 剪贴板分流与开源实现扫描 | 待决策 |
+| `90-research/DESKTOP-SYNC.md`      | 桌面端通信实测：wbipc 协议全解与「能否同步会话」结论 | **已实测**，结论明确 |
 | `90-research/SESSION-ARTIFACTS.md` | 三工具会话产物实测报告                    | **继续有效**，读取层依据 |
 
 ## 2 阅读顺序

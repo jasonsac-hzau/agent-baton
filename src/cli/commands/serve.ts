@@ -1,7 +1,7 @@
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../../server/index.js';
-import { UiaAdapter } from '../../server/plugin.js';
+import { createChannelRegistry } from '../../channels/registry.js';
 import { asBoolean, asString, parseCommandArgs } from '../args.js';
 import { reportFailure, usageFailure } from '../errors.js';
 import { printLine } from '../output.js';
@@ -22,11 +22,6 @@ function resolveRepoPath(...segments: string[]): string {
 function resolveToken(): string | undefined {
   const fixed = process.env.BATON_TOKEN;
   return fixed !== undefined && fixed.length > 0 ? fixed : undefined;
-}
-
-/** 适配器走系统 Python，可用 BATON_PYTHON 覆盖 */
-function resolvePython(): string {
-  return process.env.BATON_PYTHON ?? 'python';
 }
 
 export async function runServe(args: readonly string[], cwd: string): Promise<number> {
@@ -54,10 +49,20 @@ export async function runServe(args: readonly string[], cwd: string): Promise<nu
   const projectRoot = initialized ?? resolve(cwd);
 
   const uiDir = resolveRepoPath('apps', 'ui');
-  const adapter = new UiaAdapter(
-    resolvePython(),
-    resolveRepoPath('plugins', 'workbuddy-uia', 'main.py'),
-  );
+  // ACP 是首选发送通道；BATON_ENABLE_ACP=0 可一键关掉（诊断或环境不支持时）
+  const channels = createChannelRegistry({
+    cwd: projectRoot,
+    enableAcp: process.env.BATON_ENABLE_ACP !== '0',
+    ...(process.env.BATON_ACP_COMMAND === undefined
+      ? {}
+      : { acpCommand: process.env.BATON_ACP_COMMAND }),
+    ...(process.env.BATON_DSH_PORT === undefined
+      ? {}
+      : { dshPort: Number(process.env.BATON_DSH_PORT) }),
+    ...(process.env.BATON_DSH_TOKEN === undefined
+      ? {}
+      : { dshToken: process.env.BATON_DSH_TOKEN }),
+  });
   let running;
   try {
     const token = resolveToken();
@@ -65,7 +70,7 @@ export async function runServe(args: readonly string[], cwd: string): Promise<nu
       port,
       projectRoot,
       uiDir,
-      adapter,
+      channels,
       ...(token === undefined ? {} : { token }),
     });
   } catch (error) {

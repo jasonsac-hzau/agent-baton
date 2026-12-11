@@ -1,0 +1,75 @@
+/**
+ * 命令注册表 + 键位表。
+ *
+ * 为什么收敛到一处：现在有 4 个文件各自 `addEventListener('keydown')`
+ * （app.js / workbench.js / settings.js / 编辑器内核），谁处理了 Ctrl+X 说不清，
+ * 也没法给命令面板复用。这里一张表同时供键盘分发与命令面板使用。
+ *
+ * `when` 是守卫条件，P2 只有 'editor'（焦点在编辑器内）。后续加 'findOpen'
+ * （查找框打开时 Ctrl+F 不再重新打开）等。
+ */
+
+/** 'Ctrl+Shift+Z' → { key:'z', ctrl:true, shift:true, alt:false } */
+function parseCombo(combo) {
+  const parts = combo.split('+').map((p) => p.trim()).filter((p) => p !== '');
+  const key = (parts.pop() ?? '').toLowerCase();
+  return {
+    key,
+    ctrl: parts.some((p) => p.toLowerCase() === 'ctrl'),
+    shift: parts.some((p) => p.toLowerCase() === 'shift'),
+    alt: parts.some((p) => p.toLowerCase() === 'alt'),
+  };
+}
+
+export function createCommands() {
+  const specs = new Map();
+  const bindings = [];
+
+  const api = {
+    register(id, spec) {
+      specs.set(id, spec);
+      return api;
+    },
+    /** 绑定键位；同一命令可绑多个键 */
+    bind(combo, id) {
+      bindings.push({ ...parseCombo(combo), id });
+      return api;
+    },
+    ids: () => [...specs.keys()],
+
+    run(id, ctx) {
+      const spec = specs.get(id);
+      if (spec === undefined) return false;
+      if (spec.when !== undefined && ctx?.when !== spec.when) return false;
+      spec.run(ctx);
+      return true;
+    },
+
+    /**
+     * 按事件查键位并执行。
+     * @returns {boolean} true 表示已处理，调用方应 preventDefault
+     */
+    handle(event, ctx) {
+      // 合成事件（CDP/自动化注入）可能不带 altKey/shiftKey，undefined 会让
+      // `false !== undefined` 判为不匹配——必须强制布尔化
+      const ctrl = !!(event.ctrlKey || event.metaKey);
+      const shift = !!event.shiftKey;
+      const alt = !!event.altKey;
+      const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+      for (const b of bindings) {
+        if (b.key !== key) continue;
+        if (b.ctrl !== ctrl) continue;
+        if (b.shift !== shift) continue;
+        if (b.alt !== alt) continue;
+        const spec = specs.get(b.id);
+        if (spec === undefined) continue;
+        if (spec.when !== undefined && ctx?.when !== spec.when) continue;
+        spec.run(ctx);
+        return true;
+      }
+      return false;
+    },
+  };
+
+  return api;
+}

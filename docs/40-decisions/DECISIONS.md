@@ -522,3 +522,79 @@
 **后果**：正面——关窗后托盘与 sidecar 都在；强杀不留孤儿（实测 13 秒内端口释放）；问题可自证。负面——日志写在临时目录、无轮转；`setup` 不执行的原因仍未查清，升级 Tauri 后需回归验证这两条路径。
 
 **替代方案**：用 `RunEvent::WindowEvent{CloseRequested}` 统一处理（需在 `run` 里自行分发，代码更绕）；Job Object 绑定子进程生命周期（更彻底，但要 Win32 API，跨平台需分支）。
+
+---
+
+## ADR-026 发送走通道抽象：WorkBuddy 接 ACP，其余降级剪贴板
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-08 |
+| 关联 | `../90-research/SEND-PATH.md`、ADR-016、ADR-020、`src/ports/channel.ts` |
+
+**背景**：`POST /api/v1/send` 直接绑定 `UiaAdapter`，而它只认 WorkBuddy 窗口。结果是 dsh / DataLens 根本没有发送路径，且「注入」这条路已被 ADR-016 证伪。
+
+**决策**：
+
+1. 新增 `ports/channel.ts`，与 `ports/adapter.ts` **分家**：adapter 是「把事实注入项目文件」，channel 是「跟会话说一句话」。两者语义不同，合并会让 `inject` 永久背着两套含义。
+2. 每个 agent 一条主通道 + 一条剪贴板降级，`resolve()` 永不返回 null。降级不是异常路径，是常态。
+3. WorkBuddy 主通道用 **ACP**：`codebuddy --acp`（stdio、ndjson）。dsh / DataLens 暂走剪贴板。
+4. `capabilities()` 必须如实声明；`accepted: false` 表示没真正投递，前端据此提示用户粘贴。
+5. **dsh 同样走 ACP，但形态不同**：codebuddy 的 ACP 是 CLI 内置开关（`--acp`，与 `--serve`、`--print` 并列）；dsh 的 ACP 是 Cordis **profile bundle**（`@deepseek-ai/dsh-acp-app`），没有独立 bin，只能 `dsh --profile acp` 组装后启动——官方 README 原话是「SDK and ACP are profiles, not separate public bins」。**在 Baton 侧两者都不是插件**，而是同一套内置 `channels/acp` 通道，仅 spawn 的命令不同。
+6. **ACP 失败自动降级**：主通道抛错时 `fallback()` 退回剪贴板并回传 `degradedReason`。ACP 进程未安装、未登录、崩溃都属于常态，用户至少应该把文本拿到手。
+
+**实测（2026-12-08）**：
+
+| 项 | 结果 |
+| --- | --- |
+| `initialize` | ✅ `protocolVersion=1`，能力含 `image` / `embeddedContext` / `loadSession` / `multitaskSupport` |
+| `session/new` | ✅ 直接返回 `sessionId`（说明 CLI 已登录，未触发 auth 流程） |
+| `session/prompt` | ✅ 逐词思考流 + `agent_message_chunk` 回复 + `end_turn` |
+| `session/request_permission` | ✅ 反向请求被识别，默认选 reject 选项 |
+
+**必须遵守的三条**：
+
+1. 子进程**清空继承的 `CODEBUDDY_*`**（实测 94 个），否则一律 `Authentication required`。
+2. JSON-RPC **双向**：带 `method` 的消息是对方发来的（有 id 为请求、无 id 为通知）。只按「有无 id」判断会把 agent 的权限请求误当响应，导致对方永久挂等。
+3. `session/prompt` **不 await**：它挂到整轮结束，等待会卡死 HTTP 请求。发送立即返回 `accepted`，回复走 `subscribe` 事件流。
+
+**后果**：正面——发送不再依赖 UI 注入，ACP 能拿到流式回复与工具事件；协议层替代键鼠层，不会破坏目标编辑器。负面——**ACP 会话写入 `~/.codebuddy/projects/`，与 WorkBuddy 桌面端的 `~/.workbuddy/projects/` 不是同一份**，所以 ACP 发出的消息暂不回灌到 Baton 消息流，UI 只能提示「已投递」。要展示回复需再做事件缓冲 + 前端合并（M2b）。
+
+**更正 ADR-025 的一条事实**：该条目称「`setup` 回调在本机从未执行」——不准确。根因是旧代码只调 `Builder::build()` 而**没有注册 `.setup()`**；补上注册后 `setup` 正常执行（日志已证）。当时绕过 setup 的做法仍然有效，但「框架不调用 setup」这个结论不成立。
+
+**替代方案**：`codebuddy -p --session-id`（一次性、无流式，M2 降级路径）；CDP（需目标带调试端口，ADR-012 已限默认关闭）。
+
+## ADR-027 编辑器内核改为 contenteditable 三层虚拟化，并以此对齐 VSCode 编辑能力
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-11 |
+| 关联 | `../50-design/EDITOR-CORE.md`（D-007）、`../50-design/WORKBENCH-PANEL.md` §2.1、`../../apps/ui/js/code-editor.js` |
+
+**背景**：WORKBENCH-PANEL V2.0 曾定 A（`textarea` + gutter）为 M1、B（textarea 透明叠高亮层）为 M2 目标，并明确排除 C（contenteditable），理由是「IME 与撤销栈难处理」。12-09 至 12-10 的实际实现走的是 C，且 A/B 两条路都撞上结构性死结：
+
+1. **叠层对齐不可控**：高亮层是 `<pre>` 里一串 Prism `<span>`，每个 token 的行内边界都会累积亚像素取整误差，两层宽度差可达几十像素（`package.json`、`bin/baton.mjs` 稳定复现）。
+2. **运行时自检会误杀**：原 `selfCheck` 用 `scrollHeight` 比对，在 1280×860 窗口里把对齐正常的 `package.json` 判为错位，且失败即**永久关高亮、无任何提示**——排查成本远高于收益。
+3. **textarea 无法高亮，且大文件排版全文必卡**。
+
+而 C 的实测结论与初版判断相反：**IME 不是瓶颈**（`compositionstart`/`end` 期间不动 DOM、结束后统一同步即可，中文输入正常）；真正的代价是**撤销栈**——`render()` 用 `replaceChildren` 重建 DOM，每次重建都清空浏览器原生撤销栈，`Ctrl+Z` 会撤到不可预测的位置，只能自建事务。
+
+**决策**：
+
+1. 采用 C：contenteditable + 三层虚拟化（`ce-wrap` / `ce-sizer` / `ce-lines`），sizer 撑高度、绝不用 padding。
+2. **DOM 只是投影，文档与选区的真相在模型层**：虚拟化下 DOM 只有约 44 行，原生 Selection 无法表达跨 5000 行的选区。
+3. **撤销栈自建**（行区间增量 + 400ms 合并 + 上限 200），不用原生 undo。
+4. **渲染层提前引入 document↔visual 行映射**，即使折叠 UI 后做；否则行号、滚动、光标定位都要返工。
+5. 能力边界：对齐 VSCode 主要编辑功能，**不含 LSP 与多光标**；自动换行与代码 minimap 明确不做（理由见 D-007 §0）。
+6. 后续所有编辑功能按 `EDITOR-CORE.md` 实现，其 §13「十条基线约束」为不可改动项。
+
+**理由**：零依赖、无构建步骤是项目硬约束。Monaco / CodeMirror 均 400KB+ 且需构建，直接违反；自绘光标（canvas + 自管 caret）等于重写编辑器，工期从 8 天涨到 40 天且 IME、无障碍、系统选区全部要自己实现。
+
+**后果**：正面——单层渲染，对齐问题从结构上消失；虚拟化使 7000 行文件打开即渲染；一套内核同时覆盖代码与纯文本（`lang = null` 时零解析）。负面——需自建撤销栈、双端选区、折叠行映射三套基础设施；自动换行与多光标因成本过高不做。
+
+**替代方案**：Monaco / CodeMirror（否决，违反零依赖与体积约束）；canvas 自绘光标（否决，工期不可接受）；保留 textarea 叠层（否决，已实测错位与误杀）。
+
+**对 WORKBENCH-PANEL §2.1 的推翻**：该节「C ❌ 排除」的结论作废，已在该文件标注更正。
+

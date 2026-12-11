@@ -230,11 +230,17 @@ function mergeMessages(old, incoming) {
 async function fetchMessages(agent, limit) {
   const cursor = state.cursors[agent] || '';
   const since = cursor.length > 0 ? `&since=${encodeURIComponent(cursor)}` : '';
-  const { res, data } = await getJson(
+  const { res, data, raw } = await getJson(
     `/api/v1/messages?agent=${agent}&limit=${limit}${wsQuery()}${since}`,
   );
   if (res.status === 401) return { status: 401, error: 'token 失效，请用控制台打印的完整地址重新打开' };
   if (!res.ok) return { status: res.status, error: data?.error?.message || `请求失败（${res.status}）` };
+  if (data === null) {
+    return {
+      status: res.status,
+      error: `本地服务返回了非 JSON 响应（HTTP ${res.status}，${raw.length} 字节），页面可能没连到 sidecar。请从托盘「退出 Baton」后重新启动壳。`,
+    };
+  }
   if (typeof data.cursor === 'string' && data.cursor.length > 0) state.cursors[agent] = data.cursor;
   return { status: res.status, data };
 }
@@ -394,7 +400,12 @@ async function sendMessage() {
     el.msg.style.height = 'auto';
     if (data.mode === 'clipboard') {
       const copied = await copyText(target.text);
-      setNotice(copied ? `已复制 · 切到 ${target.agent} 按 Ctrl+V` : '请手动复制后粘贴');
+      const why = data.degradedReason ? `（${String(data.degradedReason).slice(0, 40)}）` : '';
+      setNotice(copied ? `已复制 · 切到 ${target.agent} 按 Ctrl+V${why}` : '请手动复制后粘贴');
+    } else if (data.mode === 'acp' || data.mode === 'web') {
+      // ACP 与 dsh Web 都是投递到目标工具自己的会话，不回流到本消息流
+      const label = data.mode === 'web' ? 'dsh 会话（与桌面端同一份）' : `${target.agent} 的 ACP 会话`;
+      setNotice(`已投递到 ${label} · ${String(data.sessionId ?? '').slice(0, 8)}`);
     }
     void load();
   } catch (err) {
@@ -431,6 +442,18 @@ async function showRoute() {
   setNotice('已按当前输入给出推荐');
 }
 
+/** 双击好友：把该智能体的桌面窗口切到前台 */
+async function focusAgent(agent) {
+  setNotice(`正在切换到 ${agent} 的窗口…`, 2000);
+  const { res, data } = await postJson('/api/v1/focus', { agent });
+  if (res.ok && data?.ok === true) {
+    setNotice(`已切到 ${agent}${data.title ? ` · ${data.title}` : ''}`);
+    return;
+  }
+  const message = data?.error?.message ?? `切换失败（${res.status}）`;
+  setNotice(res.status === 404 ? `${agent} 未打开：${message}` : message);
+}
+
 el.contacts.addEventListener('click', (event) => {
   const node = event.target.closest('.contact');
   if (!node) return;
@@ -442,7 +465,25 @@ el.contacts.addEventListener('click', (event) => {
   void load();
 });
 
+// 双击切到该智能体的桌面窗口。双击前会先触发两次 click——
+// 第一次切视图，第二次因 key === state.view 提前返回，所以只会切一次，无需额外防抖。
+el.contacts.addEventListener('dblclick', (event) => {
+  const node = event.target.closest('.contact');
+  if (!node) return;
+  const key = node.dataset.key;
+  if (key === 'group') return;
+  void focusAgent(key);
+});
+
 el.minimap.addEventListener('click', (event) => {
+  const item = event.target.closest('.mm-item');
+  if (item) {
+    const target = document.getElementById(item.dataset.jump);
+    if (target) target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    highlightDot(el.minimap, item.dataset.jump);
+    return;
+  }
+
   const dot = event.target.closest('.dot');
   if (!dot) return;
   const target = document.getElementById(dot.dataset.jump);
@@ -510,3 +551,6 @@ void loadWorkspaces().then(() => load());
 setInterval(() => {
   if (document.visibilityState === 'visible') void load();
 }, 3000);
+
+// 工作台在会话初始化之后异步加载：它读 #ws 的工作区值，早加载会拿到空
+void import('./workbench.js');

@@ -1,13 +1,37 @@
 import { escapeHtml as esc } from './contacts.js';
 
 /**
- * 右侧定位轨：一个点 = 一条用户消息。
+ * 右侧定位轨：收起时是一个点 = 一条用户消息；悬停时展开成可读的消息列表。
  *
- * 只标用户消息，不标工具事件——真实会话里 172 次文件写入会变成一串无意义的点。
- * 超过 60 条时按等距抽样，但首尾必留，保证「最早」和「最新」都能点到。
+ * 只收录**用户真实输入**。dsh 这类 CLI 的会话里，user 轮次混着大量系统注入内容
+ * （<system-reminder>、<workspace_context>、截图占位、工具通知），它们不是人打的字，
+ * 列出来只会把导航条变成噪音清单。
+ *
+ * 收起态的点做等距采样（上限 40），但展开列表给全部——采样是为了点的疏密，
+ * 列表是为了能翻到每一条。
  */
 
 const DOT_SLOT = 12;
+const MAX_DOTS = 40;
+const PREVIEW_CHARS = 70;
+
+/** 系统注入/工具产物的开头特征，命中即视为非用户输入 */
+const NOISE = [
+  '<system-reminder',
+  '<workspace_context',
+  '<task_todos',
+  '<time_context',
+  '[浏览器截图',
+  'Use the TaskOutput',
+  'Summary of the conversation',
+];
+
+function isUserInput(message) {
+  if (message.role !== 'user') return false;
+  const text = String(message.text ?? '').trim();
+  if (text.length === 0) return false;
+  return !NOISE.some((prefix) => text.startsWith(prefix));
+}
 
 function sample(list, max) {
   if (list.length <= max) return list;
@@ -17,27 +41,50 @@ function sample(list, max) {
   return picked;
 }
 
+function clock(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function summary(text) {
+  const flat = String(text ?? '').replace(/\s+/gu, ' ').trim();
+  return flat.length > PREVIEW_CHARS ? `${flat.slice(0, PREVIEW_CHARS)}…` : flat;
+}
+
 export function renderMinimap(container, messages) {
   const users = messages
     .map((message, index) => ({ message, index }))
-    .filter((item) => item.message.role === 'user');
+    .filter((item) => isUserInput(item.message));
 
   if (users.length === 0) {
     container.innerHTML = '';
     return;
   }
 
-  const slot = Math.max(14, Math.min(40, Math.floor((container.clientHeight - 20) / DOT_SLOT)));
-  container.innerHTML = sample(users, slot)
-    .map((item) => {
-      const label = item.message.text.replace(/\s+/gu, ' ').slice(0, 50);
-      return `<button class="dot" type="button" data-jump="m-${item.index}" title="${esc(label)}"></button>`;
-    })
+  const slot = Math.max(14, Math.min(MAX_DOTS, Math.floor((container.clientHeight - 20) / DOT_SLOT)));
+  const rail = sample(users, slot)
+    .map((item) => `<button class="dot" type="button" data-jump="m-${item.index}" aria-label="跳到 ${clock(item.message.ts)}"></button>`)
     .join('');
+
+  const list = users
+    .map(
+      (item) => `<button class="mm-item" type="button" data-jump="m-${item.index}">
+        <span class="mm-time">${clock(item.message.ts)}</span>
+        <span class="mm-text">${esc(summary(item.message.text))}</span>
+      </button>`,
+    )
+    .join('');
+
+  container.innerHTML = `<div class="mm-rail">${rail}</div><div class="mm-list">${list}</div>`;
 }
 
+/** 当前阅读位置：收起态高亮点，展开态高亮列表项 */
 export function highlightDot(container, targetId) {
   for (const dot of container.querySelectorAll('.dot')) {
     dot.classList.toggle('on', dot.dataset.jump === targetId);
+  }
+  for (const item of container.querySelectorAll('.mm-item')) {
+    item.classList.toggle('on', item.dataset.jump === targetId);
   }
 }
