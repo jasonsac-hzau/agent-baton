@@ -134,6 +134,9 @@ export function createEditor(container, deps) {
 
   // ── 编辑器 ──
   function build(path, text, mtime, lang) {
+    // 旧实例必须先销毁：它持有 ResizeObserver 和 document 级 selectionchange 监听，
+    // 不销毁就会随「打开过的文件数」线性累积，光标每动一次触发 N 次回调
+    dom?.codeEditor?.destroy?.();
     revokeMedia();
     container.replaceChildren();
     dom = {};

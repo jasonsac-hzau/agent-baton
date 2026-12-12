@@ -24,6 +24,10 @@ import {
 import {
   buildMatcher, findMatches, firstMatchAfter, replaceAllMatches, replaceOneMatch,
 } from '../apps/ui/js/editor/search.js';
+import { composeSpans, tokensFromPlain } from '../apps/ui/js/editor/spans.js';
+import { findBracketPair } from '../apps/ui/js/editor/brackets.js';
+import { specFor, toggleLineComments, UNSUPPORTED } from '../apps/ui/js/editor/comments.js';
+import { langOf } from '../apps/ui/js/highlight.js';
 
 let passed = 0;
 let total = 0;
@@ -555,6 +559,320 @@ check('行操作不改原数组', () => {
   copyLinesDown(lines, 0, 0);
   deleteLines(lines, 0, 0);
   assert.deepEqual(lines, ['a', 'b', 'c']);
+});
+
+// ── 折叠映射（P6） ────────────────────────────────────
+check('无折叠时映射恒等', () => {
+  const map = createLineMap(6);
+  assert.equal(map.isIdentity(), true);
+  for (let i = 0; i < 6; i += 1) {
+    assert.equal(map.toVisual(i), i);
+    assert.equal(map.toDoc(i), i);
+  }
+});
+
+check('一个折叠隐藏区间内的行', () => {
+  const map = createLineMap(6);
+  map.setFolds([{ start: 2, end: 4 }]);
+  // 可见：0,1,2,5 → 4 个视觉行
+  assert.equal(map.visualCount, 4);
+  assert.equal(map.isIdentity(), false);
+  assert.equal(map.toVisual(0), 0);
+  assert.equal(map.toVisual(2), 2);
+  assert.equal(map.toVisual(3), 2, '折叠内的行指向折叠起始行');
+  assert.equal(map.toVisual(4), 2);
+  assert.equal(map.toVisual(5), 3);
+  assert.equal(map.toDoc(2), 2);
+  assert.equal(map.toDoc(3), 5);
+});
+
+check('折叠区间合并重叠', () => {
+  const map = createLineMap(10);
+  map.setFolds([{ start: 1, end: 3 }, { start: 2, end: 5 }]);
+  assert.deepEqual(map.getFolds(), [{ start: 1, end: 5 }]);
+});
+
+check('起点相同也合并', () => {
+  const map = createLineMap(10);
+  map.setFolds([{ start: 2, end: 3 }, { start: 2, end: 6 }]);
+  assert.deepEqual(map.getFolds(), [{ start: 2, end: 6 }]);
+});
+
+check('乱序输入会排序', () => {
+  const map = createLineMap(10);
+  map.setFolds([{ start: 6, end: 8 }, { start: 1, end: 2 }]);
+  assert.deepEqual(map.getFolds(), [{ start: 1, end: 2 }, { start: 6, end: 8 }]);
+});
+
+check('无效区间被丢弃（end <= start）', () => {
+  const map = createLineMap(10);
+  map.setFolds([{ start: 3, end: 3 }, { start: 5, end: 2 }]);
+  assert.deepEqual(map.getFolds(), []);
+  assert.equal(map.isIdentity(), true);
+});
+
+check('越界折叠被裁到行范围内', () => {
+  const map = createLineMap(5);
+  map.setFolds([{ start: 0, end: 999 }]);
+  assert.deepEqual(map.getFolds(), [{ start: 0, end: 4 }]);
+  assert.equal(map.visualCount, 1);
+});
+
+check('resize 后越界折叠被裁掉', () => {
+  const map = createLineMap(6);
+  map.setFolds([{ start: 3, end: 5 }]);
+  assert.equal(map.visualCount, 4);
+  map.resize(4);
+  // 只剩 {3,5} → end 被裁到 3 → end <= start → 丢弃
+  assert.deepEqual(map.getFolds(), []);
+  assert.equal(map.visualCount, 4);
+});
+
+check('空文档不崩', () => {
+  const map = createLineMap(0);
+  assert.equal(map.visualCount, 0);
+  assert.equal(map.toDoc(0), 0);
+  assert.equal(map.toVisual(0), 0);
+});
+
+check('越界视觉行与文档行都被 clamp', () => {
+  const map = createLineMap(5);
+  assert.equal(map.toVisual(99), 4);
+  assert.equal(map.toVisual(-3), 0);
+  assert.equal(map.toDoc(99), 4);
+  assert.equal(map.toDoc(-3), 0);
+});
+
+check('hiddenBefore 给出被隐藏的行数', () => {
+  const map = createLineMap(6);
+  map.setFolds([{ start: 1, end: 3 }]);
+  assert.equal(map.hiddenBefore(0), 0);
+  // 折叠 {1,3}：行 1 可见，2/3 隐藏；到行 4 之前共隐藏 2 行
+  assert.equal(map.hiddenBefore(4), 2);
+  assert.equal(map.toVisual(4), 2);
+});
+
+// ── 装饰合成（P7） ────────────────────────────────────
+check('无装饰时原样返回', () => {
+  const spans = composeSpans(tokensFromPlain('abc'), []);
+  assert.deepEqual(spans, [{ text: 'abc', cls: null, deco: null }]);
+});
+
+check('装饰切成三段', () => {
+  const spans = composeSpans(tokensFromPlain('abcde'), [{ ch: 1, len: 2, cls: 'hit' }]);
+  assert.deepEqual(spans, [
+    { text: 'a', cls: null, deco: null },
+    { text: 'bc', cls: null, deco: 'hit' },
+    { text: 'de', cls: null, deco: null },
+  ]);
+});
+
+check('装饰跨 token 边界时按 token 拆开', () => {
+  const tokens = [
+    { text: '"a', cls: 'string' },
+    { text: '(', cls: 'punctuation' },
+    { text: 'b"', cls: 'string' },
+  ];
+  const spans = composeSpans(tokens, [{ ch: 2, len: 3, cls: 'hit' }]);
+  // ch 2 是 '('，ch 3..4 是 'b"'
+  assert.deepEqual(spans, [
+    { text: '"a', cls: 'string', deco: null },
+    { text: '(', cls: 'punctuation', deco: 'hit' },
+    { text: 'b"', cls: 'string', deco: 'hit' },
+  ]);
+});
+
+check('多个装饰各自生效', () => {
+  const spans = composeSpans(tokensFromPlain('abcdef'), [
+    { ch: 0, len: 1, cls: 'a' },
+    { ch: 3, len: 2, cls: 'b' },
+  ]);
+  const marked = spans.filter((s) => s.deco !== null).map((s) => `${s.text}:${s.deco}`);
+  assert.deepEqual(marked, ['a:a', 'de:b']);
+});
+
+check('重叠装饰被截断取先者', () => {
+  const spans = composeSpans(tokensFromPlain('abcdef'), [
+    { ch: 0, len: 3, cls: 'first' },
+    { ch: 1, len: 4, cls: 'second' },
+  ]);
+  const marked = spans.filter((s) => s.deco !== null);
+  assert.equal(marked.length, 1, '重叠部分不应出现两个 class');
+  assert.equal(marked[0].deco, 'first');
+  assert.equal(marked[0].text, 'abc');
+});
+
+check('非法装饰被丢弃', () => {
+  const spans = composeSpans(tokensFromPlain('abc'), [
+    { ch: -1, len: 1, cls: 'x' },
+    { ch: 1, len: 0, cls: 'y' },
+    null,
+  ]);
+  assert.deepEqual(spans, [{ text: 'abc', cls: null, deco: null }]);
+});
+
+check('空行与空 token 不产生 span', () => {
+  assert.deepEqual(composeSpans(tokensFromPlain(''), []), []);
+  assert.deepEqual(composeSpans([], []), []);
+});
+
+check('装饰越过行尾不会丢字符', () => {
+  const spans = composeSpans(tokensFromPlain('ab'), [{ ch: 1, len: 99, cls: 'hit' }]);
+  assert.equal(spans.map((s) => s.text).join(''), 'ab');
+  assert.deepEqual(spans.map((s) => s.deco), [null, 'hit']);
+});
+
+// ── 括号配对（P7） ────────────────────────────────────
+const plainTokens = (lines) => lines.map((line) => tokensFromPlain(line));
+
+check('光标在左括号后，配对到右括号', () => {
+  const lines = ['f(a)'];
+  const pair = findBracketPair(lines, plainTokens(lines), { line: 0, ch: 2 });
+  assert.deepEqual(pair, { open: { line: 0, ch: 1 }, close: { line: 0, ch: 3 } });
+});
+
+check('光标在右括号前，反向配对', () => {
+  const lines = ['f(a)'];
+  const pair = findBracketPair(lines, plainTokens(lines), { line: 0, ch: 3 });
+  assert.deepEqual(pair, { open: { line: 0, ch: 1 }, close: { line: 0, ch: 3 } });
+});
+
+check('嵌套括号取内层', () => {
+  const lines = ['((a))'];
+  const pair = findBracketPair(lines, plainTokens(lines), { line: 0, ch: 2 });
+  assert.deepEqual(pair, { open: { line: 0, ch: 1 }, close: { line: 0, ch: 3 } });
+});
+
+check('未闭合返回 null', () => {
+  const lines = ['f(a'];
+  assert.equal(findBracketPair(lines, plainTokens(lines), { line: 0, ch: 2 }), null);
+});
+
+check('跨行配对', () => {
+  const lines = ['{', '  a', '}'];
+  const pair = findBracketPair(lines, plainTokens(lines), { line: 0, ch: 1 });
+  assert.deepEqual(pair, { open: { line: 0, ch: 0 }, close: { line: 2, ch: 0 } });
+});
+
+check('字符串里的括号不参与配对', () => {
+  const lines = ['"(" + (a)'];
+  const tokens = [[
+    { text: '"("', cls: 'string' },
+    { text: ' + ', cls: null },
+    { text: '(', cls: 'punctuation' },
+    { text: 'a', cls: null },
+    { text: ')', cls: 'punctuation' },
+  ]];
+  // 光标在 ch=2（字符串里的 '(' 之后）→ 不应配到 ch=9 的 ')'
+  assert.equal(findBracketPair(lines, tokens, { line: 0, ch: 3 }), null);
+  // 光标在 ch=7（真正的 '(' 之后）→ 正常配对
+  assert.deepEqual(findBracketPair(lines, tokens, { line: 0, ch: 7 }), {
+    open: { line: 0, ch: 6 }, close: { line: 0, ch: 8 },
+  });
+});
+
+check('预算耗尽时放弃而不是死循环', () => {
+  const lines = ['(' + 'a'.repeat(40000)];
+  assert.equal(findBracketPair(lines, plainTokens(lines), { line: 0, ch: 1 }, 100), null);
+});
+
+check('光标不在括号旁返回 null', () => {
+  const lines = ['abc'];
+  assert.equal(findBracketPair(lines, plainTokens(lines), { line: 0, ch: 2 }), null);
+});
+
+// ── 注释切换（P8） ────────────────────────────────────
+check('按语言取注释符', () => {
+  assert.equal(specFor('javascript').line, '//');
+  assert.equal(specFor('typescript').line, '//');
+  assert.equal(specFor('python').line, '#');
+  assert.equal(specFor('sql').line, '--');
+  assert.equal(specFor('css'), null, '只有块注释的语言先不支持');
+  assert.equal(specFor('markdown'), null);
+  assert.equal(specFor(null), null);
+});
+
+check('整块加行注释', () => {
+  const r = toggleLineComments(['a', 'b'], 0, 1, '//');
+  assert.equal(r.action, 'add');
+  assert.deepEqual(r.lines, ['// a', '// b']);
+});
+
+check('整块去行注释', () => {
+  const r = toggleLineComments(['// a', '// b'], 0, 1, '//');
+  assert.equal(r.action, 'remove');
+  assert.deepEqual(r.lines, ['a', 'b']);
+});
+
+check('部分已注释时统一加（不是去）', () => {
+  const r = toggleLineComments(['// a', 'b'], 0, 1, '//');
+  assert.equal(r.action, 'add');
+  // 第一行已是注释 → 再加一层变成 '// // a'（与 VSCode 一致）
+  assert.deepEqual(r.lines, ['// // a', '// b']);
+});
+
+check('空行跳过', () => {
+  const r = toggleLineComments(['a', '', '  ', 'b'], 0, 3, '//');
+  assert.deepEqual(r.lines, ['// a', '', '  ', '// b']);
+});
+
+check('缩进保留，注释符插在缩进之后', () => {
+  const r = toggleLineComments(['  if (x) {', '    y();'], 0, 1, '//');
+  assert.deepEqual(r.lines, ['  // if (x) {', '    // y();']);
+});
+
+check('去注释时只吃掉自己加的那个空格', () => {
+  const r = toggleLineComments(['  //   keep', '// x'], 0, 1, '//');
+  assert.equal(r.action, 'remove');
+  assert.deepEqual(r.lines, ['    keep', 'x']);
+});
+
+check('python 用 #', () => {
+  const r = toggleLineComments(['x = 1'], 0, 0, '#');
+  assert.deepEqual(r.lines, ['# x = 1']);
+});
+
+check('REM 后面必须有空白才算注释（REMOVE 不是注释）', () => {
+  const r = toggleLineComments(['REMOVE', 'REM ok'], 0, 1, 'REM');
+  assert.equal(r.action, 'add', 'REMOVE 不算已注释 → 整体加');
+  assert.deepEqual(r.lines, ['REM REMOVE', 'REM REM ok']);
+});
+
+check('选区全为空行返回 null', () => {
+  assert.equal(toggleLineComments(['', '  '], 0, 1, '//'), null);
+});
+
+check('不修改原数组', () => {
+  const lines = ['a'];
+  toggleLineComments(lines, 0, 0, '//');
+  assert.deepEqual(lines, ['a']);
+});
+
+check('返回的 from/to 保持原选区范围', () => {
+  const r = toggleLineComments(['a', 'b', 'c'], 1, 2, '//');
+  assert.equal(r.from, 1);
+  assert.equal(r.to, 2);
+});
+
+// 注释符表与高亮的语言表是两份数据，必然漂移：这里用真实的 langOf 反向校验，
+// 新增语言时若忘了配注释符，这条会失败（`.ps1` 就曾因为写成 ps1 而静默失效）
+check('每个可识别语言的注释符都已配置或明确声明不支持', () => {
+  const samples = [
+    'a.js', 'a.mjs', 'a.jsx', 'a.ts', 'a.tsx', 'a.json', 'a.jsonc', 'a.yaml', 'a.toml', 'a.ini',
+    'a.html', 'a.xml', 'a.css', 'a.scss', 'a.sass', 'a.less',
+    'a.py', 'a.go', 'a.rs', 'a.java', 'a.kt', 'a.cs', 'a.php', 'a.rb', 'a.lua', 'a.dart', 'a.swift',
+    'a.c', 'a.h', 'a.cpp', 'a.sh', 'a.bat', 'a.ps1', 'a.sql', 'a.md', 'a.http', 'a.graphql',
+    'Dockerfile', 'makefile',
+  ];
+  const missing = [];
+  for (const name of samples) {
+    const lang = langOf(name);
+    if (lang === null) continue;
+    if (specFor(lang) !== null) continue;
+    if (UNSUPPORTED.includes(lang)) continue;
+    missing.push(`${name} → ${lang}`);
+  }
+  assert.deepEqual(missing, [], `这些语言既没注释符也没声明不支持: ${missing.join(', ')}`);
 });
 
 console.log(`编辑器纯逻辑检查：${passed}/${total} 项通过`);

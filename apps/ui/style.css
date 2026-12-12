@@ -1166,8 +1166,38 @@ body[data-chat-style="bubble"] .bubble.me {
 
 .ce-lines ::selection { background: #2b4a7d; }
 
-/* 查找命中：整行淡底。P7 装饰层会改成按字符高亮，这里先保证「能看见在哪」 */
-.ce-line.find-hit { background: rgba(232, 163, 61, 0.1); }
+/* 缩进参考线：按 tab 宽度平铺的极淡竖线。铺在 .ce-lines 上只画一次，
+   比每行一个渐变省；背景随内容滚动，视觉上跟着代码走 */
+.ce-lines {
+  background-image: repeating-linear-gradient(
+    to right,
+    rgba(255, 255, 255, 0.05) 0 1px,
+    transparent 1px calc(var(--tab-size, 2) * 1ch)
+  );
+  background-repeat: repeat;
+}
+
+/* 光标所在行：半透明底，让下面的参考线透出来 */
+.ce-line.caret-line { background-color: rgba(255, 255, 255, 0.035); }
+
+/* 括号配对高亮（两端各一个字符） */
+.bracket-match {
+  background: rgba(53, 116, 240, 0.35);
+  border-radius: 2px;
+  outline: 1px solid rgba(53, 116, 240, 0.55);
+}
+
+/* 查找命中：整行淡底。P7 装饰层会改成按字符高亮，这里先保证「能看见在哪」。
+   用 background-color 而不是 background 简写——后者会把缩进参考线的背景图一起清掉 */
+.ce-line.find-hit { background-color: rgba(232, 163, 61, 0.1); }
+
+/* 折叠起始行：行尾标记。伪元素不参与 textContent，不会混进模型 */
+.ce-line.fold-head::after {
+  content: '⋯';
+  margin-left: 10px;
+  color: #6b7280;
+  letter-spacing: 1px;
+}
 
 /* ── 查找/替换面板 ──
    必须挂在 .editor-body 上而不是 .ce-wrap 内：wrap 是滚动容器，面板放进去会随内容滚走 */

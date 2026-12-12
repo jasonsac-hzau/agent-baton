@@ -30,6 +30,9 @@ import {
 } from './editor/textops.js';
 import { buildMatcher, findMatches, firstMatchAfter, replaceAllMatches, replaceOneMatch } from './editor/search.js';
 import { createFindBar } from './editor/find.js';
+import { composeSpans, tokensFromPlain } from './editor/spans.js';
+import { findBracketPair } from './editor/brackets.js';
+import { specFor, toggleLineComments } from './editor/comments.js';
 
 const OVERSCAN = 30;
 const REPARSE_DELAY = 150;
@@ -134,6 +137,16 @@ export function createCodeEditor(options) {
   /** 命中的文档行，render 时给行加背景（当前匹配另有选区高亮） */
   const findLines = new Set();
 
+  // ── 折叠状态 ──
+  /** 折叠起始行（render 时给这些行加折叠标记） */
+  let foldHeads = new Set();
+
+  // ── 括号高亮 / 当前行 ──
+  /** 光标处括号的配对结果；null 表示光标不在括号旁或配不上 */
+  let bracketPair = null;
+  /** 光标所在文档行（-1 表示没有光标），render 时用来加当前行背景 */
+  let caretLine = -1;
+
   const wrap = document.createElement('div');
   wrap.className = 'ce-wrap';
 
@@ -153,13 +166,23 @@ export function createCodeEditor(options) {
    * 改行的唯一入口。lines 与 tokens 必须同步增删，
    * 否则 lineHtml(i) 会取到别的行的 token（表现为颜色串行）。
    */
+  /**
+   * 行数或折叠变化后统一同步：sizer 高度按**视觉**行数算，折叠标记跟着重建。
+   * 三处调用（spliceLines / syncFromDom / 整篇替换）都走这里，避免只改一处
+   * 导致「sizer 用旧高度」或「折叠标记指向不存在的行」。
+   */
+  function applyDocSize() {
+    sizer.style.height = `${map.visualCount * lineH}px`;
+    foldHeads = new Set(map.getFolds().map((f) => f.start));
+  }
+
   function spliceLines(start, deleteCount, insert) {
     lines.splice(start, deleteCount, ...insert);
     if (tokens !== null) {
       tokens.splice(start, deleteCount, ...insert.map(() => []));
     }
     map.resize(lines.length);
-    sizer.style.height = `${map.visualCount * lineH}px`;
+    applyDocSize();
   }
 
   function measure() {
@@ -216,20 +239,46 @@ export function createCodeEditor(options) {
         pendingChange = false;
         onChange(lines.join(eol));
       }
+      // 输入期间跳过了括号刷新（怕打断输入队列），停手后在这里补算一次，
+      // 否则刚敲的左括号要等到下一次移动光标才高亮
+      scheduleCaretRefresh();
     }, REPARSE_DELAY);
   }
 
-  function lineHtml(index) {
-    const toks = tokens?.[index];
+  /**
+   * 文档行 → HTML。
+   * `decorations` 是按字符位置的装饰（括号高亮等），与 token 的分段边界不对齐，
+   * 所以要走 composeSpans 按两套边界的并集切开；没有装饰时走快路径，不产生多余 span。
+   */
+  function lineHtml(index, decorations = []) {
     const raw = lines[index] ?? '';
-    if (toks === undefined || toks === null) return raw === '' ? '&nbsp;' : esc(raw);
-    if (toks.length === 0) return '&nbsp;';
+    const toks = tokens?.[index];
+    const base = toks === undefined || toks === null ? tokensFromPlain(raw) : toks;
+    if (base.length === 0) return '&nbsp;';
+
+    const spans = decorations.length === 0
+      ? base.map((t) => ({ text: t.text, cls: t.cls, deco: null }))
+      : composeSpans(base, decorations);
+    if (spans.length === 0) return '&nbsp;';
+
     let out = '';
-    for (const token of toks) {
-      out += token.cls === null
-        ? esc(token.text)
-        : `<span class="token ${token.cls}">${esc(token.text)}</span>`;
+    for (const span of spans) {
+      const classes = [];
+      if (span.cls !== null && span.cls !== undefined) classes.push(`token ${span.cls}`);
+      if (span.deco !== null && span.deco !== undefined) classes.push(span.deco);
+      out += classes.length === 0
+        ? esc(span.text)
+        : `<span class="${classes.join(' ')}">${esc(span.text)}</span>`;
     }
+    return out;
+  }
+
+  /** 某行要用的装饰：光标处括号配对（两端可能不同行） */
+  function decorationsFor(index) {
+    if (bracketPair === null) return [];
+    const out = [];
+    if (bracketPair.open.line === index) out.push({ ch: bracketPair.open.ch, len: 1, cls: 'bracket-match' });
+    if (bracketPair.close.line === index) out.push({ ch: bracketPair.close.ch, len: 1, cls: 'bracket-match' });
     return out;
   }
 
@@ -238,7 +287,8 @@ export function createCodeEditor(options) {
     div.className = 'ce-line';
     div.dataset.i = String(index);
     div.dataset.n = String(index + 1);
-    div.innerHTML = lineHtml(index);
+    div.innerHTML = lineHtml(index, decorationsFor(index));
+    if (index === caretLine) div.classList.add('caret-line');
     return div;
   }
 
@@ -267,8 +317,6 @@ export function createCodeEditor(options) {
     first = w.first;
     last = w.last;
     // first/last 是视觉行；DOM 行的 data-i 必须写文档行，否则行号与光标全错
-    const docFirst = map.toDoc(first);
-    const docLast = map.toDoc(last);
     linesEl.style.transform = `translateY(${first * lineH}px)`;
 
     const frag = document.createDocumentFragment();
@@ -277,6 +325,7 @@ export function createCodeEditor(options) {
       const div = makeLine(docLine);
       // 查找命中的整行加背景；当前匹配另由选区高亮标出
       if (findLines.has(docLine)) div.classList.add('find-hit');
+      if (foldHeads.has(docLine)) div.classList.add('fold-head');
       frag.append(div);
     }
     linesEl.replaceChildren(frag);
@@ -297,7 +346,7 @@ export function createCodeEditor(options) {
     if (sel !== null && !sel.isCollapsed) return;
     const caret = getCaret();
     const hadFocus = document.activeElement === linesEl;
-    target.innerHTML = lineHtml(index);
+    target.innerHTML = lineHtml(index, decorationsFor(index));
     if (hadFocus) linesEl.focus({ preventScroll: true });
     if (caret !== null && caret.line === index) setCaret(index, caret.offset);
   }
@@ -383,7 +432,7 @@ export function createCodeEditor(options) {
     }
     if (edits.length > 0) {
       map.resize(lines.length);
-      sizer.style.height = `${map.visualCount * lineH}px`;
+      applyDocSize();
     }
     return { edits };
   }
@@ -591,9 +640,14 @@ export function createCodeEditor(options) {
     if (tx !== null) applyTx(tx, 'redo');
   }
 
-  /** 当前选区：优先 DOM（实时），DOM 读不到时退回模型（跨窗分区的情况） */
+  /**
+   * 当前选区：**模型优先**。
+   * 虚拟化下 DOM 只承载可见的那一段，Ctrl+A 全选 44 行时 DOM 里只有二十来行；
+   * 若 DOM 优先，Ctrl+/ 只会注释看得见的那些。selModel 在 mouseup/keyup/程序化
+   * 设置时更新，且内容一变就置空，所以它不会过期。
+   */
   function currentSelection() {
-    return readSelection(linesEl, lenOf) ?? selModel;
+    return selModel ?? readSelection(linesEl, lenOf);
   }
 
   /**
@@ -612,6 +666,7 @@ export function createCodeEditor(options) {
     const inserted = result.lines.slice(diff.start, diff.start + diff.insertedCount);
     lines = result.lines;
     map.resize(lines.length);
+    applyDocSize();
     reparse();
 
     // 移动/复制后行内容不变，列号可沿用；删除/插入后要 clamp
@@ -655,6 +710,21 @@ export function createCodeEditor(options) {
     applyLineOp(insertLinesAt(lines, at, 1), 'insert');
   }
 
+  /**
+   * Ctrl+/ 注释切换。只有行注释的语言支持（css/html/markdown 无操作），
+   * 详见 editor/comments.js 顶部说明。
+   */
+  function toggleComment() {
+    const spec = specFor(lang);
+    if (spec === null) return;
+    const sel = currentSelection();
+    if (sel === null) return;
+    const n = normalizeSelection(sel);
+    const result = toggleLineComments(lines, n.anchor.line, n.head.line, spec.line);
+    if (result === null) return;
+    applyLineOp(result, 'comment');
+  }
+
   /** Ctrl+G：跳转到行号（面板输入，不用 window.prompt——原生对话框会卡住 WebView） */
   function doGoto(raw) {
     const n = Number.parseInt(String(raw).trim(), 10);
@@ -665,6 +735,132 @@ export function createCodeEditor(options) {
     setCaret(line, 0);
     selModel = null;
     linesEl.focus();
+  }
+
+  /** 只重绘括号所在的两行（配对变化时比整窗重建便宜得多） */
+  function repaintBracketLines(previous) {
+    const touched = [previous?.open, previous?.close, bracketPair?.open, bracketPair?.close];
+    for (const pos of touched) {
+      if (pos === null || pos === undefined) continue;
+      if (linesEl.querySelector(`.ce-line[data-i="${pos.line}"]`) !== null) repaintLine(pos.line);
+    }
+  }
+
+  /** 光标行背景：只切 class，不重建行 */
+  function paintCaretLine(next) {
+    if (next === caretLine) return;
+    const oldEl = caretLine >= 0 ? linesEl.querySelector(`.ce-line[data-i="${caretLine}"]`) : null;
+    if (oldEl !== null) oldEl.classList.remove('caret-line');
+    caretLine = next;
+    const newEl = next >= 0 ? linesEl.querySelector(`.ce-line[data-i="${next}"]`) : null;
+    if (newEl !== null) newEl.classList.add('caret-line');
+  }
+
+  /**
+   * 光标移动后刷新括号高亮与当前行。
+   * - selectionchange 在 render 重建时会连续触发，用 rAF 合并
+   * - **输入中（dirtyLines 非空）跳过括号重绘**：repaintLine 会重建行 DOM，
+   *   在用户还在打字时打断输入队列——那正是 P2 修过的吞字问题
+   */
+  let caretTick = 0;
+  function scheduleCaretRefresh() {
+    if (caretTick !== 0) return;
+    caretTick = requestAnimationFrame(() => {
+      // 复位必须放在 try 外面：回调里任何异常都会让 caretTick 停在非 0，
+      // 之后所有 selctionchange 都被这里直接 return 掉，括号高亮静默永久失效
+      caretTick = 0;
+      try {
+        const caret = getCaret();
+        paintCaretLine(caret === null ? -1 : caret.line);
+        const focused = caret !== null && linesEl.contains(document.activeElement);
+        if (!focused || dirtyLines.size > 0) {
+          if (!focused && bracketPair !== null) {
+            const prev = bracketPair;
+            bracketPair = null;
+            repaintBracketLines(prev);
+          }
+          return;
+        }
+        const next = findBracketPair(lines, tokens, { line: caret.line, ch: caret.offset });
+        const same =
+          (next === null && bracketPair === null)
+          || (next !== null
+            && bracketPair !== null
+            && next.open.line === bracketPair.open.line
+            && next.open.ch === bracketPair.open.ch
+            && next.close.line === bracketPair.close.line
+            && next.close.ch === bracketPair.close.ch);
+        if (same) return;
+        const prev = bracketPair;
+        bracketPair = next;
+        repaintBracketLines(prev);
+      } catch (error) {
+        console.warn('[baton] 光标刷新失败', error);
+      }
+    });
+  }
+
+  document.addEventListener('selectionchange', scheduleCaretRefresh);
+
+  // ── 折叠 ──────────────────────────────────────────────
+
+  /**
+   * 折叠变化后统一收尾。折叠会让被隐藏的行从 DOM 里消失，
+   * 光标若停在其中必须移到可见行，否则 setCaret 找不到节点、光标乱跳。
+   */
+  function afterFoldChange(anchorDoc) {
+    foldHeads = new Set(map.getFolds().map((f) => f.start));
+    sizer.style.height = `${map.visualCount * lineH}px`;
+    first = -1;
+    last = -1;
+    render(true);
+    const doc = Math.max(0, Math.min(anchorDoc, lines.length - 1));
+    scrollToLine(doc);
+    setCaret(doc, lenOf(doc));
+    selModel = null;
+  }
+
+  /** 折叠选区（至少跨 2 行）；起始行可见，其余隐藏 */
+  function foldSelection() {
+    const sel = currentSelection();
+    if (sel === null) return;
+    const n = normalizeSelection(sel);
+    if (n.head.line <= n.anchor.line) return;
+    const next = map.getFolds();
+    next.push({ start: n.anchor.line, end: n.head.line });
+    map.setFolds(next);
+    afterFoldChange(n.anchor.line);
+  }
+
+  /** 展开光标所在的那个折叠 */
+  function unfoldAtCaret() {
+    const caret = getCaret();
+    if (caret === null) return;
+    const folds = map.getFolds();
+    const target = folds.find((f) => caret.line >= f.start && caret.line <= f.end);
+    if (target === undefined) return;
+    map.setFolds(folds.filter((f) => f.start !== target.start));
+    afterFoldChange(target.start);
+  }
+
+  /** 全部展开 */
+  function unfoldAll() {
+    if (map.getFolds().length === 0) return;
+    map.setFolds([]);
+    afterFoldChange(0);
+  }
+
+  /**
+   * 若目标行藏在某个折叠里，先展开它。
+   * 查找命中折叠内的行时必须这么做——否则那行不在 DOM，选区落不进去、
+   * 看起来像「跳过去了但光标没动」。
+   */
+  function ensureVisible(docLine) {
+    const folds = map.getFolds();
+    const target = folds.find((f) => docLine > f.start && docLine <= f.end);
+    if (target === undefined) return;
+    map.setFolds(folds.filter((f) => f.start !== target.start));
+    afterFoldChange(docLine);
   }
 
   /** 全选必须走模型：DOM 只有可视行，浏览器原生全选只能选到看得见的那部分 */
@@ -694,8 +890,11 @@ export function createCodeEditor(options) {
     const m = findResults[findIndex];
     const sel = { anchor: { line: m.line, ch: m.ch }, head: { line: m.line, ch: m.ch + m.len } };
     selModel = sel;
-    // 跨窗命中必须先滚过去，否则 DOM 里没有那一行，writeSelection 会失败
-    if (scroll && !isLineInWindow(m.line)) scrollToLine(m.line);
+    // 跨窗或被折叠的命中必须先让它可见，否则 DOM 里没有那一行，writeSelection 会失败
+    if (scroll) {
+      ensureVisible(m.line);
+      if (!isLineInWindow(m.line)) scrollToLine(m.line);
+    }
     writeSelection(linesEl, sel, lenOf);
     findBar.setCount(findIndex + 1, total);
   }
@@ -789,6 +988,7 @@ export function createCodeEditor(options) {
     }
     lines = result.lines;
     map.resize(lines.length);
+    applyDocSize();
     reparse();
     history.push({
       from: firstChanged,
@@ -828,6 +1028,10 @@ export function createCodeEditor(options) {
     .register('insertLineBelow', { run: () => insertLine(1), when: 'editor' })
     .register('insertLineAbove', { run: () => insertLine(-1), when: 'editor' })
     .register('gotoLine', { run: () => findBar.open('goto'), when: 'editor' })
+    .register('fold', { run: foldSelection, when: 'editor' })
+    .register('unfold', { run: unfoldAtCaret, when: 'editor' })
+    .register('unfoldAll', { run: unfoldAll, when: 'editor' })
+    .register('toggleComment', { run: toggleComment, when: 'editor' })
     .bind('Ctrl+Z', 'undo')
     .bind('Ctrl+Shift+Z', 'redo')
     .bind('Ctrl+Y', 'redo')
@@ -843,7 +1047,12 @@ export function createCodeEditor(options) {
     .bind('Ctrl+Shift+K', 'deleteLine')
     .bind('Ctrl+Enter', 'insertLineBelow')
     .bind('Ctrl+Shift+Enter', 'insertLineAbove')
-    .bind('Ctrl+G', 'gotoLine');
+    .bind('Ctrl+G', 'gotoLine')
+    // Ctrl+Shift+[ 的 event.key 实际是 '{'（Shift 改变了字符），所以绑 '{'
+    .bind('Ctrl+Shift+{', 'fold')
+    .bind('Ctrl+Shift+}', 'unfold')
+    .bind('Ctrl+Shift+E', 'unfoldAll')
+    .bind('Ctrl+/', 'toggleComment');
 
   // 复制/剪切自己写剪贴板：跨窗时 DOM 选区只有一半内容，直接让浏览器复制会缺行
   linesEl.addEventListener('copy', (event) => {
@@ -905,7 +1114,7 @@ export function createCodeEditor(options) {
     // 括号/引号自动配对。只处理单字符输入，且不含 Ctrl/Alt 组合（避免抢快捷键）
     const close = PAIRS[event.key];
     if (close !== undefined && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      const sel = readSelection(linesEl, lenOf) ?? selModel;
+      const sel = currentSelection();
       if (sel !== null && (sel.anchor.line !== sel.head.line || sel.anchor.ch !== sel.head.ch)) {
         event.preventDefault();
         wrapSelection(sel, event.key, close);
@@ -1010,7 +1219,7 @@ export function createCodeEditor(options) {
     // 否则浏览器会把它当成「焦点移走」，光标直接跑出编辑器。
     if (event.key === 'Tab') {
       event.preventDefault();
-      const sel = readSelection(linesEl, lenOf) ?? selModel;
+      const sel = currentSelection();
       if (sel === null) return;
       const n = normalizeSelection(sel);
       const size = currentTabSize();
@@ -1100,7 +1309,11 @@ export function createCodeEditor(options) {
       const parsed = splitText(next);
       eol = parsed.eol;
       lines = parsed.lines;
+      // 换文档必须清掉旧折叠：否则上一个文件的折叠区间会套到新文件上，
+      // 表现是部分行莫名被隐藏、行号对不上
+      map.setFolds([]);
       map.resize(lines.length);
+      applyDocSize();
       pendingChange = false;
       // 换了文档，旧撤销栈全部失效（否则 Ctrl+Z 会把上一个文件的内容写进这个）
       history.clear();
@@ -1136,6 +1349,8 @@ export function createCodeEditor(options) {
     canRedo: () => history.canRedo(),
     destroy: () => {
       window.clearTimeout(reparseTimer);
+      window.cancelAnimationFrame(caretTick);
+      document.removeEventListener('selectionchange', scheduleCaretRefresh);
       observer.disconnect();
       wrap.remove();
     },
