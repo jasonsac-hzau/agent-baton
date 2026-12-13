@@ -1,0 +1,40 @@
+{
+  "ok": true,
+  "active": null,
+  "items": [],
+  "candidates": [
+    {
+      "path": "__FIXTURE__",
+      "alias": "ws",
+      "addedAt": "",
+      "lastOpenedAt": "",
+      "registered": false,
+      "exists": true,
+      "markers": {
+        "managed": false,
+        "tools": [],
+        "conventions": [],
+        "isGitRepo": false
+      },
+      "traces": [
+        {
+          "tool": "datalens",
+          "sessions": 1,
+          "lastActiveMs": "__NUM__"
+        },
+        {
+          "tool": "dsh",
+          "sessions": 1,
+          "lastActiveMs": "__NUM__"
+        },
+        {
+          "tool": "workbuddy",
+          "sessions": 1,
+          "lastActiveMs": "__NUM__"
+        }
+      ],
+      "sessions": 3,
+      "lastActiveMs": "__NUM__"
+    }
+  ]
+}

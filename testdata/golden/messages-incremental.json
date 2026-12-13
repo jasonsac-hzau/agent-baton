@@ -1,0 +1,31 @@
+{
+  "ok": true,
+  "workspace": "__FIXTURE__",
+  "agent": "all",
+  "messages": [],
+  "hasMore": false,
+  "mode": "incremental",
+  "cursor": "__CURSOR__",
+  "activity": [
+    {
+      "agent": "workbuddy",
+      "events": 5,
+      "lastEventAt": "__TS__",
+      "running": false
+    },
+    {
+      "agent": "dsh",
+      "events": 3,
+      "lastEventAt": "__TS__",
+      "running": false
+    },
+    {
+      "agent": "datalens",
+      "events": 4,
+      "lastEventAt": "__TS__",
+      "running": false
+    }
+  ],
+  "conflicts": [],
+  "skipped": []
+}

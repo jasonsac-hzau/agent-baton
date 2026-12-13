@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "version": "0.1.0",
+  "dispatch": {
+    "available": true,
+    "kind": "bundled",
+    "scriptPath": "C:\\Users\\admin\\AppData\\Local\\Programs\\WorkBuddy\\versions\\5.13.1\\resources\\app.asar.unpacked\\cli\\bin\\codebuddy",
+    "enabled": false
+  },
+  "workspace": "__FIXTURE__"
+}

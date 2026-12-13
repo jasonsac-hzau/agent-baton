@@ -881,8 +881,7 @@ check('每个可识别语言的注释符都已配置或明确声明不支持', (
 });
 
 // ── 格式化：去尾空格 ──────────────────────────────────
-check('trailingWhitespaceStart 定位与无空白', () => {
-  assert.equal(trailingWhitespaceStart('abc  '), 3);
+check('trailingWhitespaceStart 定位与无空白', () => {  assert.equal(trailingWhitespaceStart('abc  '), 3);
   assert.equal(trailingWhitespaceStart('abc\t\t'), 3);
   assert.equal(trailingWhitespaceStart('abc'), -1);
   assert.equal(trailingWhitespaceStart('   '), 0);

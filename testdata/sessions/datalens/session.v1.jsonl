@@ -1,0 +1,6 @@
+{"t":"header","id":"session-fixture-01","title":"报表生成","workspace":"{{WS}}","createdAt":1764547400000}
+{"t":"msg","m":{"role":"user","content":"生成一个报表","ts":1764547401000}}
+{"t":"msg","m":{"role":"tool","name":"read_file","arguments":{"path":"src/a.ts"},"status":"ok","ts":1764547402000}}
+{"t":"msg","m":{"role":"tool","name":"edit_file","arguments":{"path":"src/a.ts"},"status":"ok","ts":1764547403000}}
+{"t":"msg","m":{"role":"assistant","content":"报表已生成。","ts":1764547404000}}
+{"t":"truncate","keep":2}

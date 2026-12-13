@@ -10,39 +10,57 @@ const SEEN_KEY = 'baton:seen:v1';
 
 const state = {
   workspace: '',
-  workspaces: [],
-  candidates: [],
+  /** @type {WorkspaceItem[]} */ workspaces: [],
+  /** @type {WorkspaceItem[]} */ candidates: [],
   view: 'group',
-  messages: [],
-  allMessages: [],
-  activity: [],
-  conflicts: [],
-  skipped: [],
-  system: [],
+  /** @type {Message[]} */ messages: [],
+  /** @type {Message[]} */ allMessages: [],
+  /** @type {Activity[]} */ activity: [],
+  /** @type {Conflict[]} */ conflicts: [],
+  /** @type {Skipped[]} */ skipped: [],
+  /** @type {SystemLine[]} */ system: [],
   error: '',
   notice: '',
   updatedAt: '',
   sending: false,
   sig: '',
-  seen: readSeen(),
-  cursors: {},
+  /** @type {Record<string, string>} */ seen: readSeen(),
+  /** @type {Record<string, string>} */ cursors: {},
 };
 
+/**
+ * 前端类型声明（T1/T2 阶段用 JSDoc 而非独立 .d.ts：文件仍是 .js，靠 tsc --checkJs 检查）。
+ * 这些形状与 docs/20-spec/API.md 的响应体一一对应，改接口时必须同步。
+ *
+ * @typedef {{ kind: string, target: string, summary: string, failed: boolean }} ToolEntry
+ * @typedef {{ id: string, role: string, agent: string, ts: string, text: string, tools: ToolEntry[] }} Message
+ * @typedef {{ agent: string, events: number, lastEventAt: string, running: boolean }} Activity
+ * @typedef {{ target: string, agents: string[], firstAt: string, lastAt: string }} Conflict
+ * @typedef {{ agent: string, reason: string }} Skipped
+ * @typedef {{ ts: string, text: string }} SystemLine
+ * @typedef {{ path: string, alias: string, registered?: boolean }} WorkspaceItem
+ */
+
+/**
+ * `el` 里的元素全部按「index.html 一定有该 id」断言为非空——整个应用只有一份 index.html，
+ * 缺 id 会在启动时立刻炸，而不是在某个分支里静默变成 undefined。
+ * 用 cast 而不是 `| null` 是为了避免把 50 处 `el.xxx` 都改成空判断（那是噪音，不是保护）。
+ */
 const el = {
-  ws: document.getElementById('ws'),
-  wsAdd: document.getElementById('wsAdd'),
-  wsRow: document.getElementById('wsrow'),
-  wsPath: document.getElementById('wsPath'),
-  wsConfirm: document.getElementById('wsConfirm'),
-  meta: document.getElementById('meta'),
-  refresh: document.getElementById('refresh'),
-  contacts: document.getElementById('contacts'),
-  chatHead: document.getElementById('chatHead'),
-  stream: document.getElementById('stream'),
-  minimap: document.getElementById('minimap'),
-  routeBtn: document.getElementById('routeBtn'),
-  msg: document.getElementById('msg'),
-  send: document.getElementById('send'),
+  ws: /** @type {HTMLSelectElement} */ (document.getElementById('ws')),
+  wsAdd: /** @type {HTMLElement} */ (document.getElementById('wsAdd')),
+  wsRow: /** @type {HTMLElement} */ (document.getElementById('wsrow')),
+  wsPath: /** @type {HTMLInputElement} */ (document.getElementById('wsPath')),
+  wsConfirm: /** @type {HTMLElement} */ (document.getElementById('wsConfirm')),
+  meta: /** @type {HTMLElement} */ (document.getElementById('meta')),
+  refresh: /** @type {HTMLElement} */ (document.getElementById('refresh')),
+  contacts: /** @type {HTMLElement} */ (document.getElementById('contacts')),
+  chatHead: /** @type {HTMLElement} */ (document.getElementById('chatHead')),
+  stream: /** @type {HTMLElement} */ (document.getElementById('stream')),
+  minimap: /** @type {HTMLElement} */ (document.getElementById('minimap')),
+  routeBtn: /** @type {HTMLElement} */ (document.getElementById('routeBtn')),
+  msg: /** @type {HTMLTextAreaElement} */ (document.getElementById('msg')),
+  send: /** @type {HTMLButtonElement} */ (document.getElementById('send')),
 };
 
 function readSeen() {
@@ -55,6 +73,16 @@ function readSeen() {
 
 function seenKey(agent) {
   return `${state.workspace}|${agent}`;
+}
+
+/**
+ * 事件委托的统一入口：把 `event.target` 收窄成 Element 后再 closest。
+ * 直接写 `event.target.closest(...)` 在 checkJs 下会报「可能为 null + EventTarget 没有 closest」，
+ * 而 target 为 null 时本来就该当作「点在空白处」直接返回。
+ */
+function closest(event, selector) {
+  const target = event.target;
+  return target instanceof Element ? target.closest(selector) : null;
 }
 
 function markSeen(agents) {
@@ -359,7 +387,7 @@ async function copyText(text) {
   }
 }
 
-/** @某工具 前缀决定投递目标；群聊默认给 WorkBuddy（唯一支持粘贴的桌面端） */
+/** @某工具 前缀决定复制给谁；群聊默认 WorkBuddy */
 function resolveTarget(text) {
   const hit = /^@(\w+)\s+/u.exec(text);
   if (hit === null) {
@@ -370,9 +398,17 @@ function resolveTarget(text) {
   return { agent, text: text.slice(hit[0].length) };
 }
 
+/**
+ * 发送 = 复制剪贴板（唯一的写入路径）。
+ *
+ * 为什么不调后端：目标应用会丢弃一切合成输入（实测 SendInput / PostMessage /
+ * WM_PASTE / UIA SetValue 全部失效，见 ADR-016），ACP / dsh Web 两条投递通道也已
+ * 按需求下线。所以这里只做两件事：把文本放进剪贴板、告诉用户下一步按什么。
+ * 切窗口由双击左侧好友触发（`/focus`），不在发送时自动抢焦点。
+ */
 async function sendMessage() {
   const raw = el.msg.value.trim();
-  if (raw.length === 0 || state.sending) return;
+  if (raw.length === 0) return;
   const target = resolveTarget(raw);
   if (target === null) {
     state.error = '只能 @workbuddy / @dsh / @datalens';
@@ -380,42 +416,18 @@ async function sendMessage() {
     return;
   }
 
-  state.sending = true;
-  el.send.disabled = true;
-  el.send.textContent = '发送中';
-  try {
-    const { res, data } = await postJson('/api/v1/send', {
-      agent: target.agent,
-      text: target.text,
-      submit: true,
-    });
-    if (!res.ok) {
-      const error = data?.error;
-      state.error = error ? `${error.message}（${error.code}）` : `发送失败（${res.status}）`;
-      render();
-      return;
-    }
-    state.error = '';
-    el.msg.value = '';
-    el.msg.style.height = 'auto';
-    if (data.mode === 'clipboard') {
-      const copied = await copyText(target.text);
-      const why = data.degradedReason ? `（${String(data.degradedReason).slice(0, 40)}）` : '';
-      setNotice(copied ? `已复制 · 切到 ${target.agent} 按 Ctrl+V${why}` : '请手动复制后粘贴');
-    } else if (data.mode === 'acp' || data.mode === 'web') {
-      // ACP 与 dsh Web 都是投递到目标工具自己的会话，不回流到本消息流
-      const label = data.mode === 'web' ? 'dsh 会话（与桌面端同一份）' : `${target.agent} 的 ACP 会话`;
-      setNotice(`已投递到 ${label} · ${String(data.sessionId ?? '').slice(0, 8)}`);
-    }
-    void load();
-  } catch (err) {
-    state.error = `发送失败：${err instanceof Error ? err.message : '未知错误'}`;
+  const copied = await copyText(target.text);
+  if (!copied) {
+    state.error = '复制失败：请手动选中文本复制';
     render();
-  } finally {
-    state.sending = false;
-    el.send.disabled = false;
-    el.send.textContent = '发送';
+    return;
   }
+
+  state.error = '';
+  el.msg.value = '';
+  el.msg.style.height = 'auto';
+  setNotice(`已复制 ${target.text.length} 字 · 双击左侧 ${target.agent} 切窗口，再按 Ctrl+V`);
+  render();
 }
 
 async function showRoute() {
@@ -455,8 +467,8 @@ async function focusAgent(agent) {
 }
 
 el.contacts.addEventListener('click', (event) => {
-  const node = event.target.closest('.contact');
-  if (!node) return;
+  const node = closest(event, '.contact');
+  if (node === null) return;
   const key = node.dataset.key;
   if (key === state.view) return;
   state.view = key;
@@ -468,24 +480,24 @@ el.contacts.addEventListener('click', (event) => {
 // 双击切到该智能体的桌面窗口。双击前会先触发两次 click——
 // 第一次切视图，第二次因 key === state.view 提前返回，所以只会切一次，无需额外防抖。
 el.contacts.addEventListener('dblclick', (event) => {
-  const node = event.target.closest('.contact');
-  if (!node) return;
+  const node = closest(event, '.contact');
+  if (node === null) return;
   const key = node.dataset.key;
   if (key === 'group') return;
   void focusAgent(key);
 });
 
 el.minimap.addEventListener('click', (event) => {
-  const item = event.target.closest('.mm-item');
-  if (item) {
+  const item = closest(event, '.mm-item');
+  if (item !== null) {
     const target = document.getElementById(item.dataset.jump);
     if (target) target.scrollIntoView({ block: 'center', behavior: 'smooth' });
     highlightDot(el.minimap, item.dataset.jump);
     return;
   }
 
-  const dot = event.target.closest('.dot');
-  if (!dot) return;
+  const dot = closest(event, '.dot');
+  if (dot === null) return;
   const target = document.getElementById(dot.dataset.jump);
   if (target) target.scrollIntoView({ block: 'center', behavior: 'smooth' });
   highlightDot(el.minimap, dot.dataset.jump);

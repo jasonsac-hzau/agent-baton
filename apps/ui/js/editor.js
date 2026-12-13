@@ -19,8 +19,22 @@ import { createCodeEditor } from './code-editor.js';
 
 const MD_EXT = new Set(['.md', '.markdown', '.mdx']);
 
+/**
+ * 编辑器头部与内核的引用袋。三种形态（代码编辑 / Markdown 预览 / 媒体预览）用到的字段不同，
+ * 但每次都是「整体重建、四个字段一起赋值」，所以声明为非可选；`dom = {}` 处用 cast 断言，
+ * 断言成立的理由是紧随其后的代码在同一次同步执行里就把字段填满了（没有 await 夹在中间）。
+ *
+ * @typedef {{
+ *   dirty: HTMLElement,
+ *   note: HTMLElement,
+ *   save: HTMLButtonElement,
+ *   codeEditor: any,
+ * }} DomRefs
+ */
+
 export function createEditor(container, deps) {
   let current = null; // { path, text, mtime, dirty, kind:'text'|'md', mode:'preview'|'edit' }
+  /** @type {DomRefs | null} */
   let dom = null;
   let mediaUrl = null;
   /** 状态提示（格式化结果等）的消失定时器，重建编辑器时必须清掉 */
@@ -143,7 +157,7 @@ export function createEditor(container, deps) {
     // 上一个文件的提示定时器必须清掉：它会去隐藏新 dom 的 note
     window.clearTimeout(noteTimer);
     container.replaceChildren();
-    dom = {};
+    dom = /** @type {DomRefs} */ ({});
 
     dom.dirty = document.createElement('span');
     dom.dirty.className = 'dirty';
@@ -162,10 +176,10 @@ export function createEditor(container, deps) {
     // 格式与命令面板只转调内核方法，所以按钮先建好（head 要一次拼完），
     // 点击时才去取实例——那时 dom.codeEditor 早已赋值
     const formatBtn = makeButton('格式', '格式化文档：去尾空格 + 末行换行（Shift+Alt+F）', () => {
-      dom.codeEditor?.format?.();
+      dom?.codeEditor?.format?.();
     });
     const paletteBtn = makeButton('命令', '命令面板（Ctrl+Shift+P）', () => {
-      dom.codeEditor?.openPalette?.();
+      dom?.codeEditor?.openPalette?.();
     });
 
     const tools = [dom.dirty, dom.note, formatBtn, paletteBtn, dom.save];
@@ -216,7 +230,7 @@ export function createEditor(container, deps) {
   function showMarkdown(path, text, mtime) {
     revokeMedia();
     container.replaceChildren();
-    dom = {};
+    dom = /** @type {DomRefs} */ ({});
 
     dom.dirty = document.createElement('span');
     dom.dirty.className = 'dirty';
@@ -237,7 +251,7 @@ export function createEditor(container, deps) {
     body.innerHTML = renderMarkdown(text);
     // markdown.js 已把围栏块输出成 <pre class="code" data-lang>，这里回填颜色
     for (const pre of body.querySelectorAll('pre.code[data-lang]')) {
-      const lang = pre.dataset.lang;
+      const lang = /** @type {HTMLElement} */ (pre).dataset.lang;
       const code = pre.textContent ?? '';
       if (lang && lang.length > 0) {
         pre.innerHTML = `<code>${highlightCode(lang, code)}</code>`;

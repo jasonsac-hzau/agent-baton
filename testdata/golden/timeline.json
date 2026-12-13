@@ -1,0 +1,165 @@
+{
+  "ok": true,
+  "workspace": "__FIXTURE__",
+  "timeline": {
+    "events": [
+      {
+        "seq": 2,
+        "ts": "__TS__",
+        "kind": "ask",
+        "target": "",
+        "summary": "把服务拉起来，前后端同源",
+        "ref": "id:msg_u1",
+        "agent": "workbuddy",
+        "session": "session-fixture-01",
+        "content": "把服务拉起来，前后端同源"
+      },
+      {
+        "seq": 3,
+        "ts": "__TS__",
+        "kind": "mod",
+        "target": "src/a.ts",
+        "summary": "",
+        "ref": "id:call_edi",
+        "agent": "workbuddy",
+        "session": "session-fixture-01"
+      },
+      {
+        "seq": 4,
+        "ts": "__TS__",
+        "kind": "cmd",
+        "target": "npm",
+        "summary": "构建产物",
+        "ref": "id:call_bas",
+        "agent": "workbuddy",
+        "session": "session-fixture-01"
+      },
+      {
+        "seq": 5,
+        "ts": "__TS__",
+        "kind": "read",
+        "target": "README.md",
+        "summary": "",
+        "ref": "id:call_rea",
+        "agent": "workbuddy",
+        "session": "session-fixture-01"
+      },
+      {
+        "seq": 6,
+        "ts": "__TS__",
+        "kind": "reply",
+        "target": "",
+        "summary": "服务已拉起，采用前后端同源方式",
+        "ref": "id:msg_a1",
+        "agent": "workbuddy",
+        "session": "session-fixture-01",
+        "content": "服务已拉起，采用前后端同源方式。"
+      },
+      {
+        "seq": 2,
+        "ts": "__TS__",
+        "kind": "ask",
+        "target": "",
+        "summary": "跑一下测试",
+        "ref": "",
+        "agent": "dsh",
+        "session": "session-fixture-01",
+        "content": "跑一下测试"
+      },
+      {
+        "seq": 3,
+        "ts": "__TS__",
+        "kind": "cmd",
+        "target": "npm",
+        "summary": "跑测试",
+        "ref": "call:call_1",
+        "agent": "dsh",
+        "session": "session-fixture-01"
+      },
+      {
+        "seq": 5,
+        "ts": "__TS__",
+        "kind": "reply",
+        "target": "",
+        "summary": "171 个测试通过。",
+        "ref": "",
+        "agent": "dsh",
+        "session": "session-fixture-01",
+        "content": "171 个测试通过。"
+      },
+      {
+        "seq": 2,
+        "ts": "__TS__",
+        "kind": "ask",
+        "target": "",
+        "summary": "生成一个报表",
+        "ref": "",
+        "agent": "datalens",
+        "session": "session-fixture-01"
+      },
+      {
+        "seq": 3,
+        "ts": "__TS__",
+        "kind": "read",
+        "target": "src/a.ts",
+        "summary": "ok",
+        "ref": "",
+        "agent": "datalens",
+        "session": "session-fixture-01"
+      },
+      {
+        "seq": 4,
+        "ts": "__TS__",
+        "kind": "mod",
+        "target": "src/a.ts",
+        "summary": "ok",
+        "ref": "",
+        "agent": "datalens",
+        "session": "session-fixture-01"
+      },
+      {
+        "seq": 5,
+        "ts": "__TS__",
+        "kind": "reply",
+        "target": "",
+        "summary": "报表已生成。",
+        "ref": "",
+        "agent": "datalens",
+        "session": "session-fixture-01",
+        "content": "报表已生成。"
+      }
+    ],
+    "activity": [
+      {
+        "agent": "workbuddy",
+        "events": 5,
+        "lastEventAt": "__TS__",
+        "running": false
+      },
+      {
+        "agent": "dsh",
+        "events": 3,
+        "lastEventAt": "__TS__",
+        "running": false
+      },
+      {
+        "agent": "datalens",
+        "events": 4,
+        "lastEventAt": "__TS__",
+        "running": false
+      }
+    ],
+    "conflicts": [
+      {
+        "target": "src/a.ts",
+        "agents": [
+          "workbuddy",
+          "datalens"
+        ],
+        "firstAt": "__TS__",
+        "lastAt": "__TS__"
+      }
+    ]
+  },
+  "skipped": []
+}

@@ -1,0 +1,6 @@
+{"type":"session","time":1764547300000,"data":{"cwd":"{{WS}}"}}
+{"type":"user/message","time":1764547301000,"data":{"content":[{"type":"text","text":"跑一下测试"}]}}
+{"type":"tool/call","time":1764547302000,"data":{"name":"pwsh","arguments":"{\"command\":\"npm test\",\"description\":\"跑测试\"}","callId":"call_1"}}
+{"type":"tool/result","time":1764547303000,"data":{"callId":"call_1"}}
+{"type":"assistant/message","time":1764547304000,"data":{"message":{"content":[{"type":"text","text":"171 个测试通过。"}]}}}
+{"type":"turn/end","time":1764547305000,"data":{}}

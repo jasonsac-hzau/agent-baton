@@ -49,10 +49,12 @@ export async function runServe(args: readonly string[], cwd: string): Promise<nu
   const projectRoot = initialized ?? resolve(cwd);
 
   const uiDir = resolveRepoPath('apps', 'ui');
-  // ACP 是首选发送通道；BATON_ENABLE_ACP=0 可一键关掉（诊断或环境不支持时）
+  // 发送通道：需求已定为「全部退化为复制粘贴」，ACP 默认关闭。
+  // BATON_ENABLE_ACP=1 才启用——它是将来做多智能体编排时的现成实验入口，
+  // 代码保留在 src/channels/**（见 ADR-030），不在默认路径上。
   const channels = createChannelRegistry({
     cwd: projectRoot,
-    enableAcp: process.env.BATON_ENABLE_ACP !== '0',
+    enableAcp: process.env.BATON_ENABLE_ACP === '1',
     ...(process.env.BATON_ACP_COMMAND === undefined
       ? {}
       : { acpCommand: process.env.BATON_ACP_COMMAND }),

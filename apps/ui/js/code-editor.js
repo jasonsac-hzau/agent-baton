@@ -43,6 +43,10 @@ function esc(text) {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
+/**
+ * @typedef {{ text: string, cls: string | null }} Token
+ */
+
 /** Prism 解析 → 扁平 token 流（跨行结构在这一步已经解析完，是唯一正确的入口） */
 function parseFlat(text, lang) {
   const prism = window.Prism;
@@ -57,28 +61,42 @@ function parseFlat(text, lang) {
     return null;
   }
 
+  /** @type {Token[]} */
   const flat = [];
-  (function walk(nodes, cls) {
+  /**
+   * @param {unknown[]} nodes
+   * @param {string | null} cls
+   * @returns {void}
+   */
+  function walk(nodes, cls) {
     for (const node of nodes) {
       if (typeof node === 'string') {
         flat.push({ text: node, cls });
         continue;
       }
-      if (Array.isArray(node.content)) walk(node.content, node.type);
-      else flat.push({ text: String(node.content), cls: node.type });
+      const piece = /** @type {{ content?: unknown, type?: string }} */ (node);
+      if (Array.isArray(piece.content)) walk(piece.content, piece.type ?? null);
+      else flat.push({ text: String(piece.content), cls: piece.type ?? null });
     }
-  })(tree, null);
+  }
+  walk(tree, null);
   return flat;
 }
 
-/** 扁平 token 流 → 按行切分 */
+/**
+ * 扁平 token 流 → 按行切分
+ * @param {Token[]} flat
+ * @returns {Token[][]}
+ */
 function splitLines(flat) {
+  /** @type {Token[][]} */
   const out = [[]];
   for (const piece of flat) {
     const parts = piece.text.split('\n');
     for (let i = 0; i < parts.length; i += 1) {
       if (i > 0) out.push([]);
-      if (parts[i] !== '') out[out.length - 1].push({ text: parts[i], cls: piece.cls });
+      const part = parts[i];
+      if (part !== undefined && part !== '') out[out.length - 1].push({ text: part, cls: piece.cls });
     }
   }
   return out;
@@ -391,12 +409,13 @@ export function createCodeEditor(options) {
     const sel = window.getSelection();
     if (sel === null || sel.rangeCount === 0) return null;
     const range = sel.getRangeAt(0);
-    let node = range.startContainer;
-    if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+    // startContainer 可能是文本节点本身，也可能是元素；统一收窄成 Element 才能 closest/dataset
+    const start = range.startContainer;
+    const node = start.nodeType === Node.TEXT_NODE ? start.parentElement : /** @type {Element} */ (start);
     if (node === null || node === undefined) return null;
     const lineEl = node.closest?.('.ce-line');
     if (lineEl === null || lineEl === undefined) return null;
-    const index = Number(lineEl.dataset.i);
+    const index = Number(/** @type {HTMLElement} */ (lineEl).dataset.i);
     if (!Number.isFinite(index)) return null;
 
     const probe = document.createRange();
@@ -413,12 +432,15 @@ export function createCodeEditor(options) {
 
     const walker = document.createTreeWalker(lineEl, NodeFilter.SHOW_TEXT);
     let acc = 0;
+    /** @type {Node | null} */
     let node = walker.nextNode();
     while (node !== null) {
-      const len = node.length;
+      // walker 只走 SHOW_TEXT，但 nextNode() 的静态返回类型是宽 Node，取 length 前必须收窄
+      const text = /** @type {Text} */ (node);
+      const len = text.length;
       if (acc + len >= want) {
         const range = document.createRange();
-        range.setStart(node, Math.min(want - acc, len));
+        range.setStart(text, Math.min(want - acc, len));
         range.collapse(true);
         const sel = window.getSelection();
         if (sel !== null) {
@@ -447,9 +469,10 @@ export function createCodeEditor(options) {
    * 不做窗口过滤：data-i 就是真实行号，DOM 里只有可视行，遍历它们即可。
    */
   function syncFromDom() {
+    /** @type {Array<{ from: number, removed: string[], inserted: string[] }>} */
     const edits = [];
     for (const node of linesEl.querySelectorAll('.ce-line')) {
-      const index = Number(node.dataset.i);
+      const index = Number(/** @type {HTMLElement} */ (node).dataset.i);
       if (!Number.isFinite(index) || index < 0 || index >= lines.length) continue;
       // &nbsp; 只是空行占位，必须从内容里剔除，否则会混进模型和文件
       const text = node.textContent.replaceAll('\u00a0', '');

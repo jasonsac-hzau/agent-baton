@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "kind": "text",
+  "root": "__FIXTURE__",
+  "path": "README.md",
+  "size": 99,
+  "mtime": "__NUM__",
+  "text": "# Fixture 工作区\n\n这是 golden 快照用的最小工作区，不含任何真实项目内容。\n",
+  "lines": 4,
+  "eol": "lf"
+}

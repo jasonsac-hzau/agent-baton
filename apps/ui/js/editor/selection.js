@@ -19,10 +19,13 @@ const NBSP = '\u00a0';
 function domPointOf(lineEl, ch) {
   const walker = document.createTreeWalker(lineEl, NodeFilter.SHOW_TEXT);
   let acc = 0;
+  /** @type {Node | null} */
   let node = walker.nextNode();
   while (node !== null) {
-    const len = node.length;
-    if (acc + len >= ch) return { node, offset: Math.max(0, Math.min(ch - acc, len)) };
+    // walker 只走 SHOW_TEXT，但 TS 的 nextNode() 返回宽类型 Node，这里收窄到 Text 才能取 length
+    const text = /** @type {Text} */ (node);
+    const len = text.length;
+    if (acc + len >= ch) return { node: text, offset: Math.max(0, Math.min(ch - acc, len)) };
     acc += len;
     node = walker.nextNode();
   }

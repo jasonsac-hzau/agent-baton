@@ -1,0 +1,143 @@
+{
+  "ok": true,
+  "workspace": "__FIXTURE__",
+  "agent": "all",
+  "messages": [
+    {
+      "id": "u-workbuddy-2",
+      "role": "user",
+      "agent": "workbuddy",
+      "ts": "__TS__",
+      "text": "把服务拉起来，前后端同源",
+      "tools": []
+    },
+    {
+      "id": "t-workbuddy-2025-12-01T00:00:02.000Z-1",
+      "role": "tool",
+      "agent": "workbuddy",
+      "ts": "__TS__",
+      "text": "",
+      "tools": [
+        {
+          "kind": "mod",
+          "target": "src/a.ts",
+          "summary": "",
+          "failed": false
+        },
+        {
+          "kind": "cmd",
+          "target": "npm",
+          "summary": "构建产物",
+          "failed": false
+        },
+        {
+          "kind": "read",
+          "target": "README.md",
+          "summary": "",
+          "failed": false
+        }
+      ]
+    },
+    {
+      "id": "a-workbuddy-6",
+      "role": "assistant",
+      "agent": "workbuddy",
+      "ts": "__TS__",
+      "text": "服务已拉起，采用前后端同源方式。",
+      "tools": []
+    },
+    {
+      "id": "u-dsh-2",
+      "role": "user",
+      "agent": "dsh",
+      "ts": "__TS__",
+      "text": "跑一下测试",
+      "tools": []
+    },
+    {
+      "id": "t-dsh-2025-12-01T00:01:42.000Z-1",
+      "role": "tool",
+      "agent": "dsh",
+      "ts": "__TS__",
+      "text": "",
+      "tools": [
+        {
+          "kind": "cmd",
+          "target": "npm",
+          "summary": "跑测试",
+          "failed": false
+        }
+      ]
+    },
+    {
+      "id": "a-dsh-5",
+      "role": "assistant",
+      "agent": "dsh",
+      "ts": "__TS__",
+      "text": "171 个测试通过。",
+      "tools": []
+    },
+    {
+      "id": "u-datalens-2",
+      "role": "user",
+      "agent": "datalens",
+      "ts": "__TS__",
+      "text": "生成一个报表",
+      "tools": []
+    },
+    {
+      "id": "t-datalens-2025-12-01T00:03:22.000Z-1",
+      "role": "tool",
+      "agent": "datalens",
+      "ts": "__TS__",
+      "text": "",
+      "tools": [
+        {
+          "kind": "read",
+          "target": "src/a.ts",
+          "summary": "ok",
+          "failed": false
+        },
+        {
+          "kind": "mod",
+          "target": "src/a.ts",
+          "summary": "ok",
+          "failed": false
+        }
+      ]
+    },
+    {
+      "id": "a-datalens-5",
+      "role": "assistant",
+      "agent": "datalens",
+      "ts": "__TS__",
+      "text": "报表已生成。",
+      "tools": []
+    }
+  ],
+  "hasMore": false,
+  "mode": "full",
+  "cursor": "__CURSOR__",
+  "activity": [
+    {
+      "agent": "workbuddy",
+      "events": 5,
+      "lastEventAt": "__TS__",
+      "running": false
+    },
+    {
+      "agent": "dsh",
+      "events": 3,
+      "lastEventAt": "__TS__",
+      "running": false
+    },
+    {
+      "agent": "datalens",
+      "events": 4,
+      "lastEventAt": "__TS__",
+      "running": false
+    }
+  ],
+  "conflicts": [],
+  "skipped": []
+}

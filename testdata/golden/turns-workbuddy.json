@@ -1,0 +1,72 @@
+{
+  "agent": "workbuddy",
+  "session": "session-fixture-01",
+  "sessionPath": "C:\\sac\\agent-baton\\.cadt\\tmp\\golden-fixture\\home\\.workbuddy\\projects\\C-sac-agent-baton-.cadt-tmp-golden-fixture-ws\\session-fixture-01.jsonl",
+  "turns": [
+    {
+      "id": "session-fixture-01-0",
+      "sessionId": "session-fixture-01",
+      "agent": "workbuddy",
+      "startedAt": "__TS__",
+      "endedAt": "__TS__",
+      "userInput": {
+        "seq": 2,
+        "ts": "__TS__",
+        "kind": "ask",
+        "target": "",
+        "summary": "把服务拉起来，前后端同源",
+        "ref": "id:msg_u1",
+        "agent": "workbuddy",
+        "session": "session-fixture-01",
+        "content": "把服务拉起来，前后端同源"
+      },
+      "steps": [
+        {
+          "seq": 3,
+          "ts": "__TS__",
+          "kind": "mod",
+          "target": "src/a.ts",
+          "summary": "",
+          "ref": "id:call_edi",
+          "agent": "workbuddy",
+          "session": "session-fixture-01"
+        },
+        {
+          "seq": 4,
+          "ts": "__TS__",
+          "kind": "cmd",
+          "target": "npm",
+          "summary": "构建产物",
+          "ref": "id:call_bas",
+          "agent": "workbuddy",
+          "session": "session-fixture-01"
+        },
+        {
+          "seq": 5,
+          "ts": "__TS__",
+          "kind": "read",
+          "target": "README.md",
+          "summary": "",
+          "ref": "id:call_rea",
+          "agent": "workbuddy",
+          "session": "session-fixture-01"
+        },
+        {
+          "seq": 6,
+          "ts": "__TS__",
+          "kind": "reply",
+          "target": "",
+          "summary": "服务已拉起，采用前后端同源方式",
+          "ref": "id:msg_a1",
+          "agent": "workbuddy",
+          "session": "session-fixture-01"
+        }
+      ],
+      "toolCalls": 3,
+      "fileCount": 1,
+      "failures": 0
+    }
+  ],
+  "total": 1,
+  "updatedAt": "__TS__"
+}

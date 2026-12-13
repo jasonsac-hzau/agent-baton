@@ -1,0 +1,23 @@
+{
+  "ok": true,
+  "root": "__FIXTURE__",
+  "path": ".",
+  "entries": [
+    {
+      "name": "src",
+      "path": "./src",
+      "type": "dir",
+      "size": 0,
+      "mtime": "__NUM__",
+      "ext": ""
+    },
+    {
+      "name": "README.md",
+      "path": "./README.md",
+      "type": "file",
+      "size": 99,
+      "mtime": "__NUM__",
+      "ext": ".md"
+    }
+  ]
+}

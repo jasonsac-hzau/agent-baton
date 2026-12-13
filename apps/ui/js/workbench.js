@@ -11,6 +11,7 @@ import { get as getSetting, init as initSettings, set as setSetting } from './se
  */
 
 const STORE_KEY = 'baton:layout:v2';
+/** @type {Record<string, [number, number]>} 每个可拖分隔的宽度/高度区间 */
 const LIMITS = {
   tree: [150, 420],
   preview: [240, 1600],
@@ -67,14 +68,14 @@ function applyLayout() {
     document.documentElement.style.setProperty(varName, `${layout[key]}px`);
   }
   const opened = layout.term > 0;
-  const splitterH = document.querySelector('.splitter-h');
+  const splitterH = /** @type {HTMLElement | null} */ (document.querySelector('.splitter-h'));
   const terminal = document.getElementById('terminal');
   if (splitterH !== null) splitterH.hidden = !opened;
   if (terminal !== null) terminal.hidden = !opened;
 
   // 折叠不能只靠 --tree-w:0——CSS 里 .tree 有 min-width，会把它撑回去
   const tree = document.getElementById('tree');
-  const treeSplitter = document.querySelector('.splitter[data-split="tree"]');
+  const treeSplitter = /** @type {HTMLElement | null} */ (document.querySelector('.splitter[data-split="tree"]'));
   const collapsed = layout.tree <= 0;
   if (tree !== null) tree.hidden = collapsed;
   if (treeSplitter !== null) treeSplitter.hidden = collapsed;
@@ -108,7 +109,7 @@ function drag(element, axis, onDelta, onEnd) {
 
 function wireSplitters() {
   for (const element of document.querySelectorAll('.splitter')) {
-    const key = element.dataset.split;
+    const key = /** @type {string | undefined} */ (/** @type {HTMLElement} */ (element).dataset.split);
     if (key === undefined || LIMITS[key] === undefined) continue;
     drag(element, 'x', (delta) => {
       layout[key] = clamp(layout[key] + delta, LIMITS[key]);
@@ -117,7 +118,7 @@ function wireSplitters() {
     });
   }
 
-  const termSplitter = document.querySelector('.splitter-h');
+  const termSplitter = /** @type {HTMLElement | null} */ (document.querySelector('.splitter-h'));
   if (termSplitter !== null) {
     // 向上拖 = 终端变高，所以取负
     drag(termSplitter, 'y', (delta) => {
@@ -153,7 +154,8 @@ function reportError(message) {
 }
 
 function fsUrl(action, relativePath) {
-  const workspace = document.querySelector('#ws')?.value ?? '';
+  const wsSelect = /** @type {HTMLSelectElement | null} */ (document.querySelector('#ws'));
+  const workspace = wsSelect?.value ?? '';
   const query = new URLSearchParams();
   if (workspace.length > 0) query.set('workspace', workspace);
   if (relativePath !== undefined) query.set('path', relativePath);

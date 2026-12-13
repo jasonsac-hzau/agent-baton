@@ -598,3 +598,71 @@
 
 **对 WORKBENCH-PANEL §2.1 的推翻**：该节「C ❌ 排除」的结论作废，已在该文件标注更正。
 
+
+## ADR-028 前端类型安全用 `checkJs`，不做 `.ts` 转换与构建产出
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-13 |
+| 关联 | `../../tsconfig.ui.json`（新增）、`../../apps/ui/vendor/prism.d.ts`（新增）、`../50-design/EDITOR-CORE.md` §14 |
+
+**背景**：迁移方案（ADR-029）原计划 T3「`.js` 全部改 `.ts`，`tsc` 产出到 `apps/ui/dist/`，`index.html` 指向产物」。实际执行时先做了 T1/T2（`allowJs + checkJs`，只查不改），把 5.5k 行的错误从 **120 个清到 0**；随后尝试 T3，`git mv` 26 个文件后 tsc 立刻报 **404 个错误**。
+
+**根因**：`checkJs` 模式下生效的 JSDoc 类型（`/** @type {Message[]} */`、`/** @type {X} */ (expr)` 断言）**在 `.ts` 文件里全部失效**——`.ts` 只认 TS 语法。也就是说 T3 不是「改扩展名」，而是「把 5.5k 行里的 JSDoc 逐条改写成 TS 注解」，工作量与收益完全不成比例。
+
+**决策**：
+
+1. 前端保持 `.js` + `tsconfig.ui.json` 的 `allowJs + checkJs + noEmit`，`npm run check` 里跑 `tsc -p tsconfig.ui.json`。
+2. **不引入前端构建步骤**：`index.html` 直接引用源码，`apps/ui/js/**` 仍是浏览器直跑的原生 ESM。
+3. Prism 的全局类型用 `apps/ui/vendor/prism.d.ts` 声明（只声明本项目用到的三个成员）。
+4. 单个文件若因大改需要真 `.ts`，允许逐文件转；**不做批量转换**。
+
+**理由**：类型安全的目标（今天修的 `docFirst` 未定义、`applyIndentGuides` 少参、`format.js` 的 `never[]`、`el.xxx` 空引用）在 `checkJs` 下全部能抓到——实测这四类都在 T1/T2 的 120 个错误里现形。而「零构建步骤」是 EDITOR-CORE §14 的既有取舍，推翻它需要持续的构建链维护，收益只是语法更地道。
+
+**后果**：正面——类型检查到位、错误从 120 降到 0、零构建链、`npm run check` 一条命令覆盖。负面——JSDoc 写法比 TS 注解啰嗦；`dom`、`el` 这类引用袋仍需 cast 断言（已在注释里写明断言成立的条件）。
+
+**替代方案**：全量转 `.ts`（实测 404 个错误，否决）；上 bundler（esbuild/vite，违反零构建，否决）；不做类型检查（今天四个静默 bug 的直接成因，否决）。
+
+## ADR-029 后端迁 Go + Wails v3，前端留 TS/JS
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳（实施中） |
+| 日期 | 2026-12-13 |
+| 取代 | ADR-010（两阶段桌面端）、ADR-024（系统分配端口）、ADR-025（托盘三处修正） |
+| 关联 | `../../apps/desktop-go/`（新增）、`../01-plan/PROJECT-PLAN.md` D9 |
+
+**背景**：V3 定位下，后端只剩「读会话产物 → 纯函数投影 → 返回 JSON」，Node 完全够用（实测暖态 14.9ms / 增量 433B）。真正驱动迁移的是三件事：① 用户前置要求 Node 22.5+（README 硬门槛）；② `node:sqlite` / `zlib.zstdDecompress` 均属实验/较新 API；③ 后期要做多智能体协作编排，需要可靠的长跑进程监督与单文件分发。
+
+**决策**：
+
+1. 后端与桌面壳合并为**单进程 Go + Wails v3**：起内嵌 HTTP 服务 → 拿真实端口与随机 token → `Window` 指向 `http://127.0.0.1:<port>/?token=…`（**不用 Wails 自带 asset server**，保持前端 `fetch` 相对路径与同源性）。
+2. 前端保留现状（`.js` + `checkJs`），WebView2 内行为不变，只改发送路径（ADR-030）。
+3. 端点收缩为 14 条路径 / 16 个方法-路由对：删 `/send` `/channels` `/dispatch`，其余契约不变（见 `API.md` V1.0）。
+4. 事实层（`db/**`、`usecases/**`、5 条事实 CLI）删除——控制台从未使用，删后不再需要 SQLite。
+5. `apps/desktop/`（Tauri + Rust）在 Go 版验收后退役；`bin/baton.mjs` 与 Node 运行时不再是运行依赖（仅构建期可能用到）。
+
+**理由**：单进程消除 sidecar 生命周期、父进程看护、端口硬编码（`main.rs:19-24` 的 `7788` + 固定 token）三类历史问题；Go 的 `context` + goroutine 适合将来的编排层；Wails v3（2026-10 正式发布）已内置托盘、全局快捷键、单实例。
+
+**后果**：正面——用户侧零运行时前置、常驻内存约减半、包体 ~15MB。负面——7676 行 TS 与 171 个用例需要重写，读取层行为必须靠 golden 快照逐字段对拍（`scripts/dump-golden.mjs`）；`apps/ui` 不在 `tsconfig.json` 里，前端类型检查要靠 `tsconfig.ui.json` 单独跑。
+
+## ADR-030 发送统一退化为剪贴板，ACP/dsh Web 通道降为实验开关
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-13 |
+| 取代 | ADR-016（剪贴板兜底）、ADR-017（CLI 派发）、ADR-020（暂时废弃派发）、ADR-026（ACP 首选） |
+| 关联 | `../../apps/ui/js/app.js`、`../../src/channels/**`（保留不删） |
+
+**背景**：目标应用丢弃一切合成输入（ADR-016 实测），ACP 与 dsh Web 虽能投递，但回复不回灌、写入落在另一份会话目录（ADR-026 记录），用户侧收益低于复杂度。需求方明确：跨智能体投递先不做，全部退化为复制粘贴。
+
+**决策**：
+
+1. 前端发送 = `clipboard.writeText` + 提示「双击左侧 {agent} 切窗口后 Ctrl+V」；**不再调用** `/api/v1/send`。
+2. 切窗口保留为 `/api/v1/focus`（复制路线的必要配套），Go 版改为原生 Win32 实现。
+3. `src/channels/**` 与 `src/adapters/codebuddy-cli/**` **保留代码、默认关闭**（`BATON_ENABLE_ACP=1` 才启用），并标注为将来编排层的实验入口，不参与 Go 版构建。
+4. Go 版不实现 `/send` `/channels` `/dispatch`。
+
+**后果**：正面——发送路径零跨进程投递、零权限面；将来做编排时 ACP client（已实测握手/流式/权限拒绝）可作参考实现。负面——用户需手动切窗口粘贴；「已投递」这类状态提示消失（改为「已复制 N 字」）。

@@ -1,0 +1,66 @@
+{
+  "note": "由 scripts/dump-golden.mjs 生成。时间戳/游标/mtime 已归一为 __TS__ / __CURSOR__ / __NUM__，路径前缀为 __FIXTURE__。列表顺序不属于契约。",
+  "fixture": "testdata/sessions/**（合成最小会话，不含真实数据）",
+  "endpoints": {
+    "health": {
+      "path": "/api/v1/health?workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
+      "file": "health.json",
+      "bytes": 301,
+      "sha256": "90e0d76abae516d7afeb9b3e5cf79b9c9edfff48a11b30f6498efb5f1311ca92"
+    },
+    "workspaces": {
+      "path": "/api/v1/workspaces?workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
+      "file": "workspaces.json",
+      "bytes": 771,
+      "sha256": "98aef4042fac30a1fed04d9a5db2af3cf47ef2ccd37b18aac99f625eddc40795"
+    },
+    "messages-all": {
+      "path": "/api/v1/messages?agent=all&limit=50&workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
+      "file": "messages-all.json",
+      "bytes": 2905,
+      "sha256": "ed56953781cf326ab9c033b239781a8f93af56276cc8678a713c43a7ba80e458"
+    },
+    "messages-incremental": {
+      "path": "/api/v1/messages?agent=all&since=2030-01-01T00:00:00.000Z&workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
+      "file": "messages-incremental.json",
+      "bytes": 545,
+      "sha256": "0281d015bb10aac8644784d71decba811d585c727fd7d0bbbb870c01b224c2bd"
+    },
+    "timeline": {
+      "path": "/api/v1/timeline?limit=50&workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
+      "file": "timeline.json",
+      "bytes": 3816,
+      "sha256": "388bc143beb351772177b51b6ae1f9f79052059de89d272891bd7a9d20f3c9d2"
+    },
+    "turns-workbuddy": {
+      "path": "/api/v1/turns?agent=workbuddy&limit=10&workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
+      "file": "turns-workbuddy.json",
+      "bytes": 1950,
+      "sha256": "bcdc41397bd46641f3d04dff4e32d520b7722680ec85ab48a185b6032be09ad1"
+    },
+    "fs-list": {
+      "path": "/api/v1/fs/list?path=.&workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
+      "file": "fs-list.json",
+      "bytes": 367,
+      "sha256": "a1efa36311d920fa08c878a7c33881039c39eda4235f79cf2e7deda42b5bce79"
+    },
+    "fs-read": {
+      "path": "/api/v1/fs/read?path=README.md&workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
+      "file": "fs-read.json",
+      "bytes": 264,
+      "sha256": "b7eae8655095d37419566655b560642ddcc8a0b1a38eb7737a2df02eeba30489"
+    },
+    "fs-stat": {
+      "path": "/api/v1/fs/stat?path=src/a.ts&workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
+      "file": "fs-stat.json",
+      "bytes": 69,
+      "sha256": "5a15e318ad48ea4a2a1edfa4fb6360dcae31be66995ab4ca76dbcb0ebe424515"
+    },
+    "route": {
+      "path": "/api/v1/route?task=%E5%AF%BC%E5%87%BA%E4%B8%80%E4%B8%AA%E6%8A%A5%E8%A1%A8&workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
+      "file": "route.json",
+      "bytes": 927,
+      "sha256": "7fd118f6a43271a55558d24d32f2e80171bdd8e8d28c0ba1c9d17ca50c1f4752"
+    }
+  }
+}

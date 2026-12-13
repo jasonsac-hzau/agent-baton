@@ -100,6 +100,7 @@ export function normalizeFinalNewline(lines) {
 export function formatLines(lines, options = {}) {
   const { trimTrailing = true, finalNewline = true, tokens = null } = options;
   let current = lines;
+  /** @type {{ trimmedLines: number, skippedLines: number[], finalNewlineAdded: boolean, removedBlankLines: number }} */
   const report = {
     trimmedLines: 0,
     skippedLines: [],

@@ -77,6 +77,13 @@ function isCommented(line, prefix) {
  * @returns {{lines: string[], from: number, to: number, action: 'add'|'remove'}|null}
  *          选区没有任何非空行时返回 null
  */
+const LEADING = /^[ \t]*/u;
+
+/** 前导空白（没有则空串）。`exec` 返回 null 时给出空串，避免 `[0]` 取到 null。 */
+function leadingOf(row) {
+  return LEADING.exec(row)?.[0] ?? '';
+}
+
 export function toggleLineComments(lines, from, to, prefix) {
   const targets = [];
   for (let i = from; i <= to; i += 1) {
@@ -90,7 +97,7 @@ export function toggleLineComments(lines, from, to, prefix) {
   if (allCommented) {
     for (const i of targets) {
       const row = out[i];
-      const lead = /^[ \t]*/.exec(row)[0];
+      const lead = leadingOf(row);
       let body = row.slice(lead.length + prefix.length);
       // 只吃掉我们自己加的那一个空格，不碰用户原有的对齐
       if (body.startsWith(' ')) body = body.slice(1);
@@ -101,7 +108,7 @@ export function toggleLineComments(lines, from, to, prefix) {
 
   for (const i of targets) {
     const row = out[i];
-    const lead = /^[ \t]*/.exec(row)[0];
+    const lead = leadingOf(row);
     out[i] = `${lead}${prefix} ${row.slice(lead.length)}`;
   }
   return { lines: out, from, to, action: 'add' };

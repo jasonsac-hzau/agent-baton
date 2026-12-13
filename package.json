@@ -10,7 +10,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "check": "node scripts/check-size.mjs && node scripts/check-editor.mjs",
+    "check": "node scripts/check-size.mjs && node scripts/check-editor.mjs && tsc -p tsconfig.ui.json",
+    "golden": "node scripts/dump-golden.mjs",
     "test": "npm run build && node --test \"dist/test/**/*.test.js\"",
     "verify": "npm run typecheck && npm run check && npm test",
     "clean": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\""
