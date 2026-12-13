@@ -17,8 +17,8 @@ import { createLineMap } from '../apps/ui/js/editor/linemap.js';
 import { createHistory } from '../apps/ui/js/editor/history.js';
 import { createCommands } from '../apps/ui/js/editor/commands.js';
 import {
-  autoIndentFor, copyLinesDown, copyLinesUp, deleteLines, diffRange, indentForEnter, indentLines,
-  insertLinesAt, leadingWhitespace, leftPartForEnter, moveLinesDown, moveLinesUp,
+  autoIndentFor, copyLinesDown, copyLinesUp, deleteLines, diffRange, indentForEnter,
+  indentLines, insertLinesAt, leadingWhitespace, leftPartForEnter, moveLinesDown, moveLinesUp,
   outdentLines, PAIRS, shouldCloseQuote,
 } from '../apps/ui/js/editor/textops.js';
 import {
@@ -27,6 +27,11 @@ import {
 import { composeSpans, tokensFromPlain } from '../apps/ui/js/editor/spans.js';
 import { findBracketPair } from '../apps/ui/js/editor/brackets.js';
 import { specFor, toggleLineComments, UNSUPPORTED } from '../apps/ui/js/editor/comments.js';
+import {
+  formatLines, isTrailingProtected, normalizeFinalNewline, trailingWhitespaceStart, trimTrailingWhitespace,
+} from '../apps/ui/js/editor/format.js';
+import { displayCombo } from '../apps/ui/js/editor/commands.js';
+import { filterCommands } from '../apps/ui/js/editor/palette.js';
 import { langOf } from '../apps/ui/js/highlight.js';
 
 let passed = 0;
@@ -873,6 +878,213 @@ check('每个可识别语言的注释符都已配置或明确声明不支持', (
     missing.push(`${name} → ${lang}`);
   }
   assert.deepEqual(missing, [], `这些语言既没注释符也没声明不支持: ${missing.join(', ')}`);
+});
+
+// ── 格式化：去尾空格 ──────────────────────────────────
+check('trailingWhitespaceStart 定位与无空白', () => {
+  assert.equal(trailingWhitespaceStart('abc  '), 3);
+  assert.equal(trailingWhitespaceStart('abc\t\t'), 3);
+  assert.equal(trailingWhitespaceStart('abc'), -1);
+  assert.equal(trailingWhitespaceStart('   '), 0);
+  assert.equal(trailingWhitespaceStart(''), -1);
+});
+
+check('去尾空格：空格与制表符都删，行数与内容不变', () => {
+  const r = trimTrailingWhitespace(['a  ', 'b\t', 'c']);
+  assert.deepEqual(r.lines, ['a', 'b', 'c']);
+  assert.equal(r.changed, true);
+  assert.equal(r.trimmed, 2);
+  assert.deepEqual(r.skipped, []);
+});
+
+check('去尾空格：没有尾空白时 changed=false 且不改动数组', () => {
+  const r = trimTrailingWhitespace(['a', 'b']);
+  assert.equal(r.changed, false);
+  assert.equal(r.trimmed, 0);
+  assert.deepEqual(r.lines, ['a', 'b']);
+});
+
+check('去尾空格：全空白行变成空串', () => {
+  const r = trimTrailingWhitespace(['   ', '\t']);
+  assert.deepEqual(r.lines, ['', '']);
+  assert.equal(r.trimmed, 2);
+});
+
+check('去尾空格：字符串 token 内的行尾空白不动', () => {
+  const lines = ['const s = "a  '];
+  const tokens = [[{ text: 'const s = "a  ', cls: 'string' }]];
+  const r = trimTrailingWhitespace(lines, tokens);
+  assert.deepEqual(r.lines, lines);
+  assert.equal(r.changed, false);
+  assert.deepEqual(r.skipped, [0]);
+});
+
+check('去尾空格：template-string 与 regex 同样受保护', () => {
+  const tpl = [[{ text: '`line   ', cls: 'template-string' }]];
+  assert.deepEqual(trimTrailingWhitespace(['`line   '], tpl).skipped, [0]);
+  const re = [[{ text: '/a  ', cls: 'regex' }]];
+  assert.deepEqual(trimTrailingWhitespace(['/a  '], re).skipped, [0]);
+});
+
+check('去尾空格：字符串 token 结束于空白之前时不保护', () => {
+  const lines = ['"abc"  '];
+  const tokens = [[{ text: '"abc"', cls: 'string' }, { text: '  ', cls: null }]];
+  const r = trimTrailingWhitespace(lines, tokens);
+  assert.deepEqual(r.lines, ['"abc"']);
+  assert.equal(r.trimmed, 1);
+});
+
+check('去尾空格：注释里的尾空白照删（注释不是内容）', () => {
+  const lines = ['// x   '];
+  const tokens = [[{ text: '// x   ', cls: 'comment' }]];
+  assert.deepEqual(trimTrailingWhitespace(lines, tokens).lines, ['// x']);
+});
+
+check('去尾空格：纯文本（tokens=null）全部按普通行处理', () => {
+  assert.deepEqual(trimTrailingWhitespace(['a  ', 'b  '], null).lines, ['a', 'b']);
+});
+
+check('去尾空格：tokens 比行数短时不崩', () => {
+  const lines = ['a  ', 'b  '];
+  const tokens = [[{ text: 'a  ', cls: 'string' }]];
+  const r = trimTrailingWhitespace(lines, tokens);
+  assert.deepEqual(r.lines, ['a  ', 'b']);
+  assert.deepEqual(r.skipped, [0]);
+});
+
+check('isTrailingProtected 边界：token 起点在空白之后', () => {
+  // 空白从 3 起，受保护的 token 从 4 起 → 不覆盖空白起点，不保护
+  const tokens = [{ text: 'abc ', cls: null }, { text: ' ', cls: 'string' }];
+  assert.equal(isTrailingProtected(tokens, 3), false);
+  assert.equal(isTrailingProtected(null, 0), false);
+});
+
+// ── 格式化：末行换行 ──────────────────────────────────
+check('末行换行：缺换行时补一个', () => {
+  const r = normalizeFinalNewline(['a']);
+  assert.deepEqual(r.lines, ['a', '']);
+  assert.equal(r.added, true);
+  assert.equal(r.changed, true);
+});
+
+check('末行换行：已以换行结尾时不动', () => {
+  const lines = ['a', ''];
+  const r = normalizeFinalNewline(lines);
+  assert.deepEqual(r.lines, lines);
+  assert.equal(r.changed, false);
+});
+
+check('末行换行：多余尾部空行压成一个', () => {
+  const r = normalizeFinalNewline(['a', '', '', '']);
+  assert.deepEqual(r.lines, ['a', '']);
+  assert.equal(r.removedBlankLines, 2);
+  assert.equal(r.changed, true);
+});
+
+check('末行换行：空文件保持 0 字节语义', () => {
+  const r = normalizeFinalNewline(['']);
+  assert.deepEqual(r.lines, ['']);
+  assert.equal(r.changed, false);
+});
+
+check('末行换行：全是空行的文件收敛为单空行', () => {
+  const r = normalizeFinalNewline(['', '', '', '']);
+  assert.deepEqual(r.lines, ['']);
+  assert.equal(r.changed, true);
+});
+
+// ── 格式化：组合 ──────────────────────────────────────
+check('formatLines：去尾空格 + 末行换行，报告可读', () => {
+  const src = splitText('a  \n\n\n').lines; // ['a  ', '', '', '']：尾部两个空行
+  const r = formatLines(src);
+  assert.deepEqual(r.lines, ['a', '']);
+  assert.equal(r.changed, true);
+  assert.equal(r.report.trimmedLines, 1);
+  assert.equal(r.report.removedBlankLines, 2);
+  assert.equal(r.report.finalNewlineAdded, false);
+});
+
+check('formatLines：干净文件返回 changed=false', () => {
+  const src = splitText('a\nb\n').lines;
+  const r = formatLines(src);
+  assert.equal(r.changed, false);
+  assert.deepEqual(r.lines, ['a', 'b', '']);
+  assert.equal(r.report.trimmedLines, 0);
+});
+
+check('formatLines：可分别关闭两步', () => {
+  const onlyTrim = formatLines(['a  '], { finalNewline: false });
+  assert.deepEqual(onlyTrim.lines, ['a']);
+  const onlyEol = formatLines(['a  '], { trimTrailing: false });
+  assert.deepEqual(onlyEol.lines, ['a  ', '']);
+});
+
+// ── 命令表 ────────────────────────────────────────────
+check('displayCombo 输出人可读键位', () => {
+  assert.equal(displayCombo('Ctrl+Shift+Z'), 'Ctrl+Shift+Z');
+  assert.equal(displayCombo('Alt+ArrowUp'), 'Alt+↑');
+  assert.equal(displayCombo('Shift+Alt+F'), 'Shift+Alt+F');
+  assert.equal(displayCombo('F3'), 'F3');
+  assert.equal(displayCombo('Ctrl+/'), 'Ctrl+/');
+});
+
+check('list() 排除 hidden，并带上键位', () => {
+  const c = createCommands()
+    .register('a', { title: '甲命令', run: () => {}, when: 'editor' })
+    .register('b', { title: '乙命令', run: () => {}, when: 'editor', hidden: true })
+    .bind('Ctrl+F', 'a');
+  const list = c.list({ when: 'editor' });
+  assert.deepEqual(list.map((x) => x.id), ['a']);
+  assert.deepEqual(list[0], { id: 'a', title: '甲命令', keys: ['Ctrl+F'] });
+});
+
+check('list() 按 when 过滤，无 when 的命令始终在列', () => {
+  const c = createCommands()
+    .register('a', { title: '甲', run: () => {}, when: 'editor' })
+    .register('b', { title: '乙', run: () => {} });
+  assert.deepEqual(c.list({ when: 'editor' }).map((x) => x.id), ['a', 'b']);
+  assert.deepEqual(c.list({ when: 'other' }).map((x) => x.id), ['b']);
+  assert.deepEqual(c.list().map((x) => x.id), ['a', 'b']);
+});
+
+check('execute() 无视 when（面板里点得动）', () => {
+  let hits = 0;
+  const c = createCommands().register('a', { run: () => { hits += 1; }, when: 'editor' });
+  assert.equal(c.execute('a'), true);
+  assert.equal(hits, 1);
+  assert.equal(c.execute('没有的命令'), false);
+});
+
+check('run() 仍然受 when 约束（键盘分发不变）', () => {
+  let hits = 0;
+  const c = createCommands().register('a', { run: () => { hits += 1; }, when: 'editor' });
+  assert.equal(c.run('a', { when: 'other' }), false);
+  assert.equal(hits, 0);
+  assert.equal(c.run('a', { when: 'editor' }), true);
+  assert.equal(hits, 1);
+});
+
+// ── 命令面板过滤 ──────────────────────────────────────
+check('filterCommands：空查询返回全量', () => {
+  const items = [{ id: 'a', title: '甲', keys: [] }];
+  assert.equal(filterCommands(items, '').length, 1);
+  assert.equal(filterCommands(items, '   ').length, 1);
+});
+
+check('filterCommands：标题 / id / 键位都参与匹配', () => {
+  const items = [
+    { id: 'undo', title: '撤销', keys: ['Ctrl+Z'] },
+    { id: 'find', title: '查找', keys: ['Ctrl+F'] },
+  ];
+  assert.deepEqual(filterCommands(items, '撤销').map((x) => x.id), ['undo']);
+  assert.deepEqual(filterCommands(items, 'fin').map((x) => x.id), ['find']);
+  assert.deepEqual(filterCommands(items, 'ctrl+f').map((x) => x.id), ['find']);
+});
+
+check('filterCommands：大小写不敏感，无匹配返回空数组', () => {
+  const items = [{ id: 'undo', title: '撤销', keys: ['Ctrl+Z'] }];
+  assert.equal(filterCommands(items, 'UNDO').length, 1);
+  assert.deepEqual(filterCommands(items, 'zzz'), []);
 });
 
 console.log(`编辑器纯逻辑检查：${passed}/${total} 项通过`);

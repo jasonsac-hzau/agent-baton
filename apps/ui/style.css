@@ -1154,6 +1154,10 @@ body[data-chat-style="bubble"] .bubble.me {
   left: calc(var(--gutter-x, 0px) - 56px);
   width: 56px;
   padding-right: 8px;
+  /* 必须显式写：`* { box-sizing }` 不匹配伪元素，缺这行时实际占宽 = 56 + 8 = 64，
+     而它是绝对定位（画在内联内容之上），多出来的 8px 正好压住行首第一个字符——
+     `const` 看起来变成 `onst`。这是 P9 之后被用户抓到的真 bug。 */
+  box-sizing: border-box;
   text-align: right;
   font-family: var(--mono);
   font-size: 11.5px;
@@ -1166,18 +1170,12 @@ body[data-chat-style="bubble"] .bubble.me {
 
 .ce-lines ::selection { background: #2b4a7d; }
 
-/* 缩进参考线：按 tab 宽度平铺的极淡竖线。铺在 .ce-lines 上只画一次，
-   比每行一个渐变省；背景随内容滚动，视觉上跟着代码走 */
-.ce-lines {
-  background-image: repeating-linear-gradient(
-    to right,
-    rgba(255, 255, 255, 0.05) 0 1px,
-    transparent 1px calc(var(--tab-size, 2) * 1ch)
-  );
-  background-repeat: repeat;
-}
+/* 缩进参考线：按用户要求明确不做（12-13 决定）。
+   曾经有过的两版实现——铺在 .ce-lines 上的整屏平铺渐变、以及按行画到缩进深度——
+   都已移除：前者每列都是线，后者要额外猜缩进单位、换文件/改设置都要重建，
+   收益抵不过噪音。要恢复时先看 EDITOR-CORE §8 的取舍记录。 */
 
-/* 光标所在行：半透明底，让下面的参考线透出来 */
+/* 光标所在行：半透明底 */
 .ce-line.caret-line { background-color: rgba(255, 255, 255, 0.035); }
 
 /* 括号配对高亮（两端各一个字符） */
@@ -1187,8 +1185,8 @@ body[data-chat-style="bubble"] .bubble.me {
   outline: 1px solid rgba(53, 116, 240, 0.55);
 }
 
-/* 查找命中：整行淡底。P7 装饰层会改成按字符高亮，这里先保证「能看见在哪」。
-   用 background-color 而不是 background 简写——后者会把缩进参考线的背景图一起清掉 */
+/* 查找命中：整行淡底（不按字符高亮，虚拟化下这是最低成本的近似）。
+   用 background-color 而不是 background 简写——简写会清掉行上其它背景 */
 .ce-line.find-hit { background-color: rgba(232, 163, 61, 0.1); }
 
 /* 折叠起始行：行尾标记。伪元素不参与 textContent，不会混进模型 */
@@ -1281,3 +1279,96 @@ body[data-chat-style="bubble"] .bubble.me {
 }
 
 .find-hint[hidden] { display: none; }
+
+/* 编辑器头部的一次性提示（格式化结果等） */
+.editor-note {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.editor-note[hidden] { display: none; }
+
+/* ── 命令面板（Ctrl+Shift+P） ──
+   与查找面板同一挂载点（.editor-body），居中浮在上方；宽度按容器收敛，
+   窄预览区里也不会溢出 */
+.cmd-palette {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: min(440px, calc(100% - 24px));
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+}
+
+/* display:flex 会覆盖 hidden 的 display:none，必须显式声明 */
+.cmd-palette[hidden] { display: none; }
+
+.cmd-input {
+  width: 100%;
+  height: 26px;
+  padding: 0 6px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  outline: none;
+  font: inherit;
+}
+
+.cmd-input:focus { border-color: var(--blue); }
+
+.cmd-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.cmd-list[hidden] { display: none; }
+
+.cmd-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.cmd-item.on { background: #2b4a7d; }
+
+.cmd-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.cmd-keys {
+  flex: none;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.cmd-item.on .cmd-keys { color: var(--text); }
+
+.cmd-empty {
+  padding: 6px;
+  color: var(--muted);
+}
+
+.cmd-empty[hidden] { display: none; }

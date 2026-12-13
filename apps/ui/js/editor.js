@@ -23,6 +23,8 @@ export function createEditor(container, deps) {
   let current = null; // { path, text, mtime, dirty, kind:'text'|'md', mode:'preview'|'edit' }
   let dom = null;
   let mediaUrl = null;
+  /** 状态提示（格式化结果等）的消失定时器，重建编辑器时必须清掉 */
+  let noteTimer = 0;
 
   function lineCount(text) {
     return text.length === 0 ? 1 : text.split('\n').length;
@@ -138,6 +140,8 @@ export function createEditor(container, deps) {
     // 不销毁就会随「打开过的文件数」线性累积，光标每动一次触发 N 次回调
     dom?.codeEditor?.destroy?.();
     revokeMedia();
+    // 上一个文件的提示定时器必须清掉：它会去隐藏新 dom 的 note
+    window.clearTimeout(noteTimer);
     container.replaceChildren();
     dom = {};
 
@@ -145,9 +149,26 @@ export function createEditor(container, deps) {
     dom.dirty.className = 'dirty';
     dom.dirty.textContent = '●';
     dom.dirty.hidden = true;
+
+    /** 状态提示：格式化结果这种一次性消息，2.6s 后自己消失，不占常驻空间 */
+    dom.note = document.createElement('span');
+    dom.note.className = 'editor-note';
+    dom.note.hidden = true;
+    dom.note.setAttribute('role', 'status');
+
     dom.save = makeButton('保存 Ctrl+S', '保存（Ctrl+S）', () => void save());
     dom.save.disabled = true;
-    const tools = [dom.dirty, dom.save];
+
+    // 格式与命令面板只转调内核方法，所以按钮先建好（head 要一次拼完），
+    // 点击时才去取实例——那时 dom.codeEditor 早已赋值
+    const formatBtn = makeButton('格式', '格式化文档：去尾空格 + 末行换行（Shift+Alt+F）', () => {
+      dom.codeEditor?.format?.();
+    });
+    const paletteBtn = makeButton('命令', '命令面板（Ctrl+Shift+P）', () => {
+      dom.codeEditor?.openPalette?.();
+    });
+
+    const tools = [dom.dirty, dom.note, formatBtn, paletteBtn, dom.save];
     if (current !== null && current.kind === 'md') {
       tools.unshift(makeButton('预览', '切换到预览（Ctrl+E）', () => toggleMode()));
     }
@@ -167,13 +188,27 @@ export function createEditor(container, deps) {
         current.text = next;
         markDirty(true);
       },
+      onStatus: (text) => setNote(text),
     });
     dom.codeEditor = editor;
+
     body.append(editor.el);
-    // 查找面板挂在 body 上（不是 wrap 内）：wrap 是滚动容器，面板放里面会随内容滚走
+    // 查找面板与命令面板都挂在 body 上（不是 wrap 内）：wrap 是滚动容器，
+    // 面板放里面会随内容滚走
     if (editor.bar !== undefined) body.append(editor.bar);
+    if (editor.palette !== undefined) body.append(editor.palette);
 
     container.append(body);
+  }
+
+  function setNote(text) {
+    if (dom === null || dom.note === undefined) return;
+    dom.note.textContent = text;
+    dom.note.hidden = false;
+    window.clearTimeout(noteTimer);
+    noteTimer = window.setTimeout(() => {
+      if (dom?.note !== undefined) dom.note.hidden = true;
+    }, 2600);
   }
 
 

@@ -13,3 +13,6 @@ apps/desktop/target/
 
 # 本地工作记忆（与项目代码无关）
 .workbuddy/
+
+# AI 助手的工作日志 / 临时产物 / 跨会话记忆（.cadt/logs、.cadt/tmp、.cadt/memory）
+.cadt/

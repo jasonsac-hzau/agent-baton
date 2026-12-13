@@ -30,6 +30,8 @@ import {
 } from './editor/textops.js';
 import { buildMatcher, findMatches, firstMatchAfter, replaceAllMatches, replaceOneMatch } from './editor/search.js';
 import { createFindBar } from './editor/find.js';
+import { createPalette } from './editor/palette.js';
+import { formatLines } from './editor/format.js';
 import { composeSpans, tokensFromPlain } from './editor/spans.js';
 import { findBracketPair } from './editor/brackets.js';
 import { specFor, toggleLineComments } from './editor/comments.js';
@@ -89,7 +91,7 @@ function parseTokens(text, lang) {
 }
 
 export function createCodeEditor(options) {
-  const { lang, onChange } = options;
+  const { lang, onChange, onStatus } = options;
   // 模型里绝不能留 \r：渲染后 \r 被浏览器吃掉，输入时 textContent 变 \n，
   // 与模型不等 → 误触发「拆行」兜底 → 每敲一键多一个空行。
   // eol 由 setText 重算（409 覆盖可能换成另一种换行），所以是 let。
@@ -111,6 +113,12 @@ export function createCodeEditor(options) {
   const lenOf = (index) => (lines[index] ?? '').length;
   /** 待重绘的行（输入后只重绘这些，避免整窗重建打断输入） */
   const dirtyLines = new Set();
+  /**
+   * 用「旧 token」渲染过的行。token 是按行号索引的，splice 之后（撤销、删行、
+   * 回车、粘贴）索引整体错位，而重解析要等 150ms 防抖；这段窗口里必须记下来，
+   * 否则那几行会一直显示旧内容直到下次滚动。
+   */
+  const staleLines = new Set();
 
   /**
    * Tab 宽度读 CSS 变量——设置面板改的就是它，与渲染用的 tab-size 同源。
@@ -121,6 +129,7 @@ export function createCodeEditor(options) {
     const size = Number.parseInt(raw, 10);
     return Number.isFinite(size) && size > 0 ? size : 2;
   }
+
   /**
    * 选区模型。虚拟化下 DOM 只有 44 行，「全选」「跨 5000 行」在 DOM 里根本
    * 表达不了，所以真相必须存在这里；DOM 只承载可见的那一段。
@@ -231,6 +240,11 @@ export function createCodeEditor(options) {
     window.clearTimeout(reparseTimer);
     reparseTimer = window.setTimeout(() => {
       reparseWindow();
+      // 之前拿旧 token 渲染过的行：现在 token 是新的，补一次重绘把文字与颜色都修正
+      if (staleLines.size > 0) {
+        for (const line of staleLines) repaintLine(line);
+        staleLines.clear();
+      }
       if (dirtyLines.size > 0) {
         for (const line of dirtyLines) repaintLine(line);
         dirtyLines.clear();
@@ -250,10 +264,26 @@ export function createCodeEditor(options) {
    * `decorations` 是按字符位置的装饰（括号高亮等），与 token 的分段边界不对齐，
    * 所以要走 composeSpans 按两套边界的并集切开；没有装饰时走快路径，不产生多余 span。
    */
+  /**
+   * token 覆盖的字符数是否与该行内容等长。
+   * 不等就意味着 tokens 是 splice 之后的旧值（行号错位或整组为空），不能用来渲染。
+   */
+  function tokensCover(toks, raw) {
+    if (!Array.isArray(toks)) return false;
+    let covered = 0;
+    for (const token of toks) covered += typeof token?.text === 'string' ? token.text.length : 0;
+    return covered === raw.length;
+  }
+
   function lineHtml(index, decorations = []) {
     const raw = lines[index] ?? '';
     const toks = tokens?.[index];
-    const base = toks === undefined || toks === null ? tokensFromPlain(raw) : toks;
+    // 必须校验 token 与内容等长：splice 之后（回车合并、删行、撤销）索引会整体错位，
+    // 而重解析要等 150ms 防抖。拿旧 token 渲染会出现「模型对、屏幕少半行」——
+    // 实测：回车后在下一行行首按 Backspace 合并，屏幕只剩前一段内容（P9 抓到）
+    const fresh = tokens === null ? false : tokensCover(toks, raw);
+    if (tokens !== null && !fresh) staleLines.add(index);
+    const base = tokens === null || !fresh ? tokensFromPlain(raw) : toks;
     if (base.length === 0) return '&nbsp;';
 
     const spans = decorations.length === 0
@@ -318,6 +348,12 @@ export function createCodeEditor(options) {
     last = w.last;
     // first/last 是视觉行；DOM 行的 data-i 必须写文档行，否则行号与光标全错
     linesEl.style.transform = `translateY(${first * lineH}px)`;
+    // 可见文档行区间：判断「光标是否还在视口内」必须用文档行，不能用视觉行。
+    // 这两个变量原先只在 reparseWindow 里定义过，render 直接引用会抛
+    // ReferenceError（P9 实测抓到）——渲染中途抛出，调用方 commit 的
+    // scheduleReparse 与 setCaret 全被跳过，表现是「光标跳回开头 + 不重解析」
+    const docFirst = map.toDoc(first);
+    const docLast = map.toDoc(Math.max(first, last - 1)) + 1;
 
     const frag = document.createDocumentFragment();
     for (let i = first; i < last; i += 1) {
@@ -621,6 +657,10 @@ export function createCodeEditor(options) {
     const back = direction === 'undo' ? tx.removed : tx.inserted;
     const take = direction === 'undo' ? tx.inserted.length : tx.removed.length;
     spliceLines(tx.from, take, back);
+    // 撤销/重做跨多行，tokens 的索引已经全变，局部 splice 修不了；
+    // 不在这里重解析的话，还原出来的行拿到的是一组空 token（颜色全丢，
+    // 且 lineHtml 要靠兜底才不至于渲染成空白）。行操作路径同理（applyLineOp）。
+    reparse();
     const caret = direction === 'undo' ? tx.caretBefore : tx.caretAfter;
     commit(true);
     selModel = null;
@@ -1003,6 +1043,55 @@ export function createCodeEditor(options) {
     runFind(findQuery, findBar.options());
   }
 
+  // ── 格式化（P9）与命令面板（P10）────────────────────
+
+  /**
+   * 格式化：去尾空格 + 末行换行。安全边界在 editor/format.js 顶部说明。
+   *
+   * 先 `reparse()` 再取 tokens：输入后 150ms 才重解析，这段时间里的 tokens
+   * 是旧的；用旧 token 判断「这行的行尾空格是否在字符串里」会漏判，
+   * 一旦删错就是改数据。格式化是显式动作，一次全文解析（7000 行约 100ms）值得。
+   */
+  function formatDocument(formatOptions) {
+    if (tokens !== null) reparse();
+    const result = formatLines(lines, { tokens, ...formatOptions });
+    if (!result.changed) {
+      onStatus?.('格式：无需改动');
+      return { changed: false, report: result.report };
+    }
+
+    const sel = currentSelection();
+    const n = sel === null
+      ? { anchor: { line: 0, ch: 0 }, head: { line: 0, ch: 0 } }
+      : normalizeSelection(sel);
+    // 走 applyLineOp：差异区间 + 一个撤销事务 + 区间重解析，与行操作同一条路
+    applyLineOp({ lines: result.lines, from: n.anchor.line, to: n.head.line }, 'format');
+
+    const parts = [];
+    if (result.report.trimmedLines > 0) parts.push(`去尾空格 ${result.report.trimmedLines} 行`);
+    if (result.report.removedBlankLines > 0) parts.push(`去尾部空行 ${result.report.removedBlankLines} 行`);
+    if (result.report.finalNewlineAdded) parts.push('补末行换行');
+    if (result.report.skippedLines.length > 0) {
+      parts.push(`字符串内跳过 ${result.report.skippedLines.length} 行`);
+    }
+    onStatus?.(`格式：${parts.join('，')}`);
+    return { changed: true, report: result.report };
+  }
+
+  /**
+   * 命令面板。数据源是命令表本身，所以新注册的命令自动出现在面板里，
+   * 不需要维护第二份清单。
+   */
+  const palette = createPalette({
+    onRun: (id) => commands.execute(id),
+    // 关掉面板一律把焦点还给编辑器：Esc 之后总得能继续打字
+    onClose: () => linesEl.focus(),
+  });
+
+  function openPalette() {
+    palette.open(commands.list({ when: 'editor' }));
+  }
+
   const findBar = createFindBar({
     onQuery: (query, options) => runFind(query, options),
     onStep: (direction) => stepMatch(direction),
@@ -1013,25 +1102,28 @@ export function createCodeEditor(options) {
   });
 
   const commands = createCommands()
-    .register('undo', { run: undo, when: 'editor' })
-    .register('redo', { run: redo, when: 'editor' })
-    .register('selectAll', { run: selectAll, when: 'editor' })
-    .register('find', { run: () => openFind('find'), when: 'editor' })
-    .register('replace', { run: () => openFind('replace'), when: 'editor' })
-    .register('nextMatch', { run: () => stepMatch(1), when: 'editor' })
-    .register('prevMatch', { run: () => stepMatch(-1), when: 'editor' })
-    .register('moveLineUp', { run: () => runLineOp(moveLinesUp, 'move'), when: 'editor' })
-    .register('moveLineDown', { run: () => runLineOp(moveLinesDown, 'move'), when: 'editor' })
-    .register('copyLineUp', { run: () => runLineOp(copyLinesUp, 'copy'), when: 'editor' })
-    .register('copyLineDown', { run: () => runLineOp(copyLinesDown, 'copy'), when: 'editor' })
-    .register('deleteLine', { run: () => runLineOp(deleteLines, 'delete'), when: 'editor' })
-    .register('insertLineBelow', { run: () => insertLine(1), when: 'editor' })
-    .register('insertLineAbove', { run: () => insertLine(-1), when: 'editor' })
-    .register('gotoLine', { run: () => findBar.open('goto'), when: 'editor' })
-    .register('fold', { run: foldSelection, when: 'editor' })
-    .register('unfold', { run: unfoldAtCaret, when: 'editor' })
-    .register('unfoldAll', { run: unfoldAll, when: 'editor' })
-    .register('toggleComment', { run: toggleComment, when: 'editor' })
+    .register('undo', { title: '撤销', run: undo, when: 'editor' })
+    .register('redo', { title: '重做', run: redo, when: 'editor' })
+    .register('selectAll', { title: '全选', run: selectAll, when: 'editor' })
+    .register('find', { title: '查找', run: () => openFind('find'), when: 'editor' })
+    .register('replace', { title: '查找与替换', run: () => openFind('replace'), when: 'editor' })
+    .register('nextMatch', { title: '下一个匹配', run: () => stepMatch(1), when: 'editor' })
+    .register('prevMatch', { title: '上一个匹配', run: () => stepMatch(-1), when: 'editor' })
+    .register('moveLineUp', { title: '上移行', run: () => runLineOp(moveLinesUp, 'move'), when: 'editor' })
+    .register('moveLineDown', { title: '下移行', run: () => runLineOp(moveLinesDown, 'move'), when: 'editor' })
+    .register('copyLineUp', { title: '向上复制行', run: () => runLineOp(copyLinesUp, 'copy'), when: 'editor' })
+    .register('copyLineDown', { title: '向下复制行', run: () => runLineOp(copyLinesDown, 'copy'), when: 'editor' })
+    .register('deleteLine', { title: '删除行', run: () => runLineOp(deleteLines, 'delete'), when: 'editor' })
+    .register('insertLineBelow', { title: '在下方插入行', run: () => insertLine(1), when: 'editor' })
+    .register('insertLineAbove', { title: '在上方插入行', run: () => insertLine(-1), when: 'editor' })
+    .register('gotoLine', { title: '跳转到行号', run: () => findBar.open('goto'), when: 'editor' })
+    .register('fold', { title: '折叠选区', run: foldSelection, when: 'editor' })
+    .register('unfold', { title: '展开折叠', run: unfoldAtCaret, when: 'editor' })
+    .register('unfoldAll', { title: '展开全部', run: unfoldAll, when: 'editor' })
+    .register('toggleComment', { title: '切换行注释', run: toggleComment, when: 'editor' })
+    .register('formatDocument', { title: '格式化文档（去尾空格 / 末行换行）', run: () => formatDocument(), when: 'editor' })
+    // 面板自己不进面板：点了也只是再开一次，没有意义
+    .register('palette', { title: '命令面板', run: openPalette, when: 'editor', hidden: true })
     .bind('Ctrl+Z', 'undo')
     .bind('Ctrl+Shift+Z', 'redo')
     .bind('Ctrl+Y', 'redo')
@@ -1052,7 +1144,9 @@ export function createCodeEditor(options) {
     .bind('Ctrl+Shift+{', 'fold')
     .bind('Ctrl+Shift+}', 'unfold')
     .bind('Ctrl+Shift+E', 'unfoldAll')
-    .bind('Ctrl+/', 'toggleComment');
+    .bind('Ctrl+/', 'toggleComment')
+    .bind('Shift+Alt+F', 'formatDocument')
+    .bind('Ctrl+Shift+P', 'palette');
 
   // 复制/剪切自己写剪贴板：跨窗时 DOM 选区只有一半内容，直接让浏览器复制会缺行
   linesEl.addEventListener('copy', (event) => {
@@ -1292,6 +1386,7 @@ export function createCodeEditor(options) {
   });
   observer.observe(wrap);
 
+  // 首次渲染发生在挂到 DOM 之前（读不到 CSS 变量），挂上后再测一次
   requestAnimationFrame(() => {
     measure();
     render(true);
@@ -1301,6 +1396,9 @@ export function createCodeEditor(options) {
     el: wrap,
     /** 查找面板。必须由调用方挂到 wrap 的**父节点**上——放进滚动容器里会随内容滚走 */
     bar: findBar.el,
+    /** 命令面板。挂载约束同 bar */
+    palette: palette.el,
+    openPalette,
     openFind,
     closeFind,
     getText: () => joinLines(lines, eol),
@@ -1322,6 +1420,7 @@ export function createCodeEditor(options) {
       // repaintLine(旧行号) 并 onChange —— 新文件一打开就被标成「已修改」
       window.clearTimeout(reparseTimer);
       dirtyLines.clear();
+      staleLines.clear();
       first = -1;
       last = -1;
       reparse();
@@ -1347,6 +1446,11 @@ export function createCodeEditor(options) {
     selectAll,
     canUndo: () => history.canUndo(),
     canRedo: () => history.canRedo(),
+    /** 格式化（与 Shift+Alt+F 同一个入口），返回 { changed, report } */
+    format: formatDocument,
+    /** 面板里那一份命令清单，工具栏按钮与自检用 */
+    listCommands: () => commands.list({ when: 'editor' }),
+    runCommand: (id) => commands.execute(id),
     destroy: () => {
       window.clearTimeout(reparseTimer);
       window.cancelAnimationFrame(caretTick);
