@@ -313,8 +313,10 @@ GET /api/v1/fs/read?path=README.md
 // 请求
 { "agent": "workbuddy" }   // 只接受 workbuddy / dsh / datalens
 // 成功
-{ "ok": true, "agent": "workbuddy", "title": "<窗口标题>" }
-// 目标未打开 → 404；切不过去 → 500
+{ "ok": true, "agent": "workbuddy", "title": "<窗口标题>", "activated": true }
+// 窗口找到了但系统拒绝前台化（任务栏已闪动提示）
+{ "ok": true, "agent": "workbuddy", "title": "<窗口标题>", "activated": false }
+// 目标未打开 → 404；非白名单 agent / 非 POST → 400
 { "ok": false, "error": { "code": "BATON_E_USAGE", "message": "未找到 workbuddy 的窗口" } }
 ```
 
@@ -323,7 +325,8 @@ GET /api/v1/fs/read?path=README.md
 1. 只接受白名单 agent，不接受任意进程名或路径——否则这就是个「远程激活任意窗口」的接口。
 2. 匹配顺序：精确 exe 名优先，窗口标题兜底（且排除 chrome / msedge 进程，浏览器标签页标题里也可能出现同名）。
 3. 只做激活，**不注入任何输入**。
-4. 剪贴板投递依赖它：复制后双击好友切窗口，再 Ctrl+V。
+4. `activated: false` 不是失败：`SetForegroundWindow` 被系统拒绝很常见（前台化限制），此时已用 `FlashWindowEx` 闪动任务栏，前端应提示「已复制，窗口已闪动」而不是报错。
+5. 剪贴板投递依赖它：复制后双击好友切窗口，再 Ctrl+V。
 
 ### 2.15 GET /route
 

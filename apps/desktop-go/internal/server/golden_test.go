@@ -217,6 +217,7 @@ func TestGoldenParity(t *testing.T) {
 		{"fs-list", "/api/v1/fs/list?path=.&workspace=" + ws},
 		{"fs-read", "/api/v1/fs/read?path=README.md&workspace=" + ws},
 		{"fs-stat", "/api/v1/fs/stat?path=src/a.ts&workspace=" + ws},
+		{"route", "/api/v1/route?task=%E5%AF%BC%E5%87%BA%E4%B8%80%E4%B8%AA%E6%8A%A5%E8%A1%A8&workspace=" + ws},
 	}
 
 	norm := normalizer{

@@ -37,6 +37,15 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, u *url.URL) b
 	case "/api/v1/turns":
 		s.handleTurns(w, r, u)
 		return true
+	case "/api/v1/route":
+		s.handleRoute(w, r, u)
+		return true
+	case "/api/v1/route/backtest":
+		s.handleRouteBacktest(w, r, u)
+		return true
+	case "/api/v1/focus":
+		s.handleFocus(w, r)
+		return true
 	}
 	return false
 }
