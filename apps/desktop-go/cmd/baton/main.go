@@ -23,6 +23,16 @@ const usage = `用法：
 
 func main() {
 	args := os.Args[1:]
+	// 无参数 = 桌面模式（双击 exe 的主路径）；有参数才走 CLI
+	if len(args) == 0 {
+		if err := runDesktop(); err != nil {
+			fmt.Fprintf(os.Stderr, "桌面壳启动失败：%v\n", err)
+			os.Exit(3)
+		}
+		return
+	}
+	// CLI 模式：成品用 -H windowsgui 链接，必须自己把输出接回父控制台
+	attachParentConsole()
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
