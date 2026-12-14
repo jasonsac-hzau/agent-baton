@@ -1,89 +1,94 @@
 # Baton
 
-把 WorkBuddy、dsh、CaDt-DataLens 三个工具的活动，收进一个聊天式控制台；工作区可选、可以并行看。
+把 WorkBuddy、dsh、CaDt-DataLens 三个工具的活动，收进一个桌面控制台；工作区可选、可以并行看；
+发消息走「复制 → 切窗口 → Ctrl+V」，不接管执行。
 
-Baton **不接管执行**：它只读三个工具已经写下的会话产物，把「谁在什么目录做了什么」整理成一条可读的时间线。
+**单进程、单文件**：`baton.exe` 自带前端与数据服务，双击即开，不需要装 Node / Python / Rust。
 
 ## 当前状态
 
 | 能力 | 状态 |
 | --- | --- |
-| 读 WorkBuddy / dsh / DataLens 会话 | ✅ 三工具均可直读，增量解析 |
-| 工作区（选目录、多工作区并行） | ✅ 自动发现 17 个有痕迹目录，扫描 435ms |
-| 聊天式控制台（好友列表 / 群聊 / 定位轨） | ✅ 单聊与群聊共用消息数据 |
-| 消息增量拉取（`since`） | ✅ 稳态 454B / 8ms |
-| 写入（往工具输入框发消息） | ⚠️ 仅剪贴板（目标应用过滤合成输入，见 ADR-016） |
-| CLI 派发（自动起会话执行任务） | ⏸ 已废弃，代码保留（ADR-020） |
-| Artifact 派生 / 注入 | ❌ 未做 |
+| 读三工具会话（workbuddy / dsh / datalens） | ✅ Go 版已与 Node 基准逐字段对拍一致 |
+| 工作区：自动发现、纳管、切换、多工作区并行 | ✅ |
+| 聊天界面：好友列表 / 群聊 / 定位轨 / `since` 增量 | ✅ 稳态增量 ≈ 450 B / 8 ms |
+| 工作台：文件树、编辑器内核（P0–P10）、预览、Markdown | ✅ 前端零构建，`checkJs` 类型检查 0 错误 |
+| 文件读写（含 `ifMtime` 冲突检测） | ✅ |
+| 窗口聚焦：双击好友把目标工具切到前台 | ✅ 原生 Win32（原 Python 插件已退役） |
+| 发送 | ⚠️ 仅剪贴板（目标应用丢弃一切合成输入，见 ADR-016/030） |
+| 跨智能体投递（ACP / dsh Web） | ⏸ 代码保留在 `experiments/node-legacy`，默认关闭 |
+| 桌面壳：托盘、`Ctrl+Shift+B`、关窗隐藏、单实例 | ✅ Wails v3 |
 
 ## 环境要求
 
-- Node.js **22.5.0+**（需内置 `node:sqlite` 与 `zlib.zstdDecompress`；实测 22.23.4）
-- npm（不需要 pnpm；运行时零第三方依赖，devDependencies 只有 typescript 与 @types/node）
-- Python 3 + `uiautomation` **可选**，只影响已废弃的输入框写入插件
+- **跑**：Windows 10/11 + WebView2 运行时（Win11 自带）
+- **构建前端资源**：Node.js 22.5+
+- **构建二进制**：Go 1.26+
 
 ## 快速开始
 
 ```bash
-git clone git@github.com:jasonsac-hzau/agent-baton.git
-cd agent-baton
 npm install
-npm run build
-
-# 看本机哪些目录有会话痕迹（只读）
-node bin/baton.mjs workspace scan
-
-# 纳管一个目录为工作区
-node bin/baton.mjs workspace add C:/sac/agent-baton
-
-# 启动控制台，打开打印出来的地址（带 token）
-node bin/baton.mjs serve --port 7788   # 端口可省略；--port 0 表示自动分配
+npm run build:desktop        # 复制前端 + Go 编译 → dist/baton.exe（≈14 MB）
+./dist/baton.exe             # 双击等价：开窗口、托盘常驻
 ```
 
-`npm link` 之后可以把 `node bin/baton.mjs` 换成 `baton`。
+开发时常驻后端、前端改完刷新即见：
 
-启动输出形如：
+```bash
+# 后端（--ui-dir 指向源码目录，不走内嵌）
+go run ./cmd/baton serve --port 7788 --ui-dir ../../apps/ui    # 在 apps/desktop-go 下执行
 
+# 启动输出形如
+#   BATON_READY port=7788
+#   地址：http://127.0.0.1:7788/?token=xxxxxxxx
 ```
-Baton 控制台已启动
-  地址：http://127.0.0.1:7788/?token=xxxxxxxx
-  项目：C:/sac/agent-baton（未初始化，作为默认工作区）
-  按 Ctrl+C 停止
-```
-
-想固定 token（重启用同一地址）：`BATON_TOKEN=<你的token> node bin/baton.mjs serve`。
 
 ## 命令
 
 | 命令 | 作用 |
 | --- | --- |
-| `baton workspace [scan\|add\|use]` | 管理工作区；`scan` 只读扫描，不落盘 |
-| `baton serve [--port 7788]` | 启动本地控制台 |
-| `baton stream [--stats] [--limit 50]` | 终端里看信息流 |
-| `baton init` / `add` / `list` / `confirm` / `retract` | 事实层 CLI（当前控制台未使用） |
+| `baton.exe` | 无参数 = 桌面模式（窗口 + 托盘） |
+| `baton.exe serve [--port 0] [--root <目录>] [--ui-dir <目录>]` | 只起服务，浏览器访问 |
+| `baton.exe workspace scan` | 扫描本机有会话痕迹的目录（只读，尚未接进 CLI） |
+| `baton.exe --help` | 用法 |
 
-## 数据与隐私
+> 成品用 `-H windowsgui` 链接（双击不弹黑框），CLI 模式会自动 `AttachConsole`
+> 接回调用它的终端。
 
-- 只读三个工具的会话文件，**不上传、不调用模型**（唯一例外是显式启用且已废弃的 CLI 派发）
-- 本地状态只有两处：`~/.baton/workspaces.json`（工作区注册表）与可选的项目内 `.baton/board.db`
-- 两者都不入库：`.baton/`、`.workbuddy/` 已在 `.gitignore` 中
+## 开发
 
-## 文档入口
+```bash
+npm run verify        # 前端类型检查 + 编辑器断言 + Node 遗留测试（171）
+npm run verify:go     # go vet + go test（32 项，含 golden 对拍）
+npm run golden        # 用合成 fixture 重新导出 testdata/golden/
+```
 
-从 [`docs/README.md`](docs/README.md) 开始，那里有文档地图、全局约定与变更流程。关键几份：
+数据与风险边界：
 
-- [`docs/10-architecture/WORKSPACE.md`](docs/10-architecture/WORKSPACE.md) — 工作区三级归属判定、并行模型
-- [`docs/10-architecture/ARCHITECTURE.md`](docs/10-architecture/ARCHITECTURE.md) — 分层、进程模型、读取流程
-- [`docs/20-spec/API.md`](docs/20-spec/API.md) — HTTP 接口（含 `/messages` 增量契约）
-- [`docs/40-decisions/DECISIONS.md`](docs/40-decisions/DECISIONS.md) — 23 条 ADR，含已否决方案
+- 只读三个工具的会话文件，**不上传、不调用模型**
+- 发送只有剪贴板一条路径，**零跨进程投递**
+- 本地状态：`~/.baton/workspaces.json`（工作区注册表）+ `.baton/`、`.cadt/`（均不入库）
 
 ## 目录
 
 ```
-apps/ui/        前端：原生 ES module，零构建
-apps/desktop/   Tauri 2 壳（未实机验证）
-src/            shared / domain / db / usecases / adapters / server / cli / workspace
-plugins/        UIA 写入插件（已废弃，仅保留定位能力）
-prototype/      早期静态原型，视觉基准
-docs/           文档（唯一事实来源）
+apps/ui/                 前端（原生 ESM + JSDoc 类型，无构建步骤）
+apps/desktop-go/         Go 后端 + Wails v3 壳
+  internal/{server,adapters,domain,workspace,winfocus,assets,wire,shared}
+  cmd/baton/             入口（桌面模式 / CLI）
+experiments/node-legacy/ 已退役的 Node 版：golden 生成器 + ACP 参考实现
+testdata/                合成会话 fixture 与 golden 快照
+docs/                    文档（唯一事实来源，从 docs/README.md 开始）
+prototype/               早期静态原型，视觉基准
 ```
+
+## 文档入口
+
+从 [`docs/README.md`](docs/README.md) 看文档地图。关键几份：
+
+- [`docs/01-plan/PROJECT-PLAN.md`](docs/01-plan/PROJECT-PLAN.md) — 定位、已定决策、语言分工
+- [`docs/10-architecture/ARCHITECTURE.md`](docs/10-architecture/ARCHITECTURE.md) — 单进程架构、数据流
+- [`docs/20-spec/API.md`](docs/20-spec/API.md) — 16 个方法-路由对（含 `since` 增量契约）
+- [`docs/40-decisions/DECISIONS.md`](docs/40-decisions/DECISIONS.md) — 30 条 ADR，含已否决方案
+- [`docs/50-design/EDITOR-CORE.md`](docs/50-design/EDITOR-CORE.md) — 编辑器内核（P0–P10 全部完成）

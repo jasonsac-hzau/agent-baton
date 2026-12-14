@@ -117,7 +117,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !strings.HasPrefix(parsed.Path, "/api/") {
-		if serveStatic(s.UIDir, parsed.Path, w, r) {
+		if s.serveUI(parsed.Path, w, r) {
 			return
 		}
 		writeErrorStatus(w, http.StatusNotFound, codeUsage, "资源不存在", nil)

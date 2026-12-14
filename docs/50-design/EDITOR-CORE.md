@@ -246,7 +246,9 @@ registerCommand(id, { run, when })   // when: 'editorFocus' | 'findOpen' | 'alwa
 | 4 | `.ce-line::before`（行号）缺 `box-sizing: border-box`：`*` 选择器不匹配伪元素，`width: 56px` + `padding-right: 8px` = 实际 64px，而它是**绝对定位、画在内联内容之上** | 多出的 8px 正好压住行首第一个字符：`const` 显示成 `onst`、`use` 显示成 `se`、`//` 显示成 `/`。有缩进的行只吃掉一个空格，所以看起来「部分文件有问题」 | 伪元素显式 `box-sizing: border-box`，占宽回到 56px，右边缘与正文起点对齐 |
 | 5 | 缩进参考线的单位取的是**设置里的 Tab 宽度**，且线画在单位**右端再减 1px** | 一份 4 格缩进的 Rust 文件配上 Tab=2 的默认设置，每层画两条线（一条落在缩进中间），且整体偏左 1px——观感就是「偏移 + 每列都有」（12-13 用户实测） | 先改成 `detectIndentSize` 猜单位 + 线落在单位起点；**随后用户决定整个功能不要，已删除**（`editor/indent.js` 与相关 CSS/断言一并移除，断言回落 138） |
 
-第 3 条最危险——它是「模型正确、界面错误」的静默分歧，只有把模型 `getText()` 与 DOM 文本对拍才看得见。三个缺陷都属于「`apps/ui` 不在 tsconfig 里，`tsc` 看不见」的一类，根治要靠 `jsconfig` + `checkJs`（§14 已列为方向），本轮未做。
+第 3 条最危险——它是「模型正确、界面错误」的静默分歧，只有把模型 `getText()` 与 DOM 文本对拍才看得见。
+
+三个缺陷都属于「`apps/ui` 不在 tsconfig 里，`tsc` 看不见」的一类。**已根治（2026-12-13）**：新增 `tsconfig.ui.json`（`allowJs + checkJs`）并挂进 `npm run check`，类型错误从 120 清到 0；这四类问题（未定义标识符、少传参数、`never[]` 推断、`el.xxx` 空引用）全部落在检查范围里。
 
 ## 13 基线约束（不可改动）
 
@@ -274,5 +276,5 @@ registerCommand(id, { run, when })   // when: 'editorFocus' | 'findOpen' | 'alwa
 | 配对表不按语言分 | 只用一套 `()[]{}"'\``。按语言区分要维护一张语言→配对表，而实测 90% 场景就是这六对；差异（如 JSX 的 `{`、Python 的三引号）留到 P8 注释切换时一并处理 |
 | 缩进一律插空格 | 按 Tab 插入 N 个空格而不是 `\t`，这样列号与字符偏移一一对应，反缩进的「删到上一个 tab 停位」才可精确计算。文件里已有的 `\t` 照常渲染（`tab-size`）但不会被 Tab 键再产生 |
 | 不用 Web Component / Shadow DOM | 选区与 Prism span 在 shadow 边界上的行为差异会引入新坑，收益不足 |
-| 不加前端构建步骤 | 仍是原生 ESM，靠 `jsconfig` + `checkJs` 做静态检查 |
+| 不加前端构建步骤 | 仍是原生 ESM，靠 `tsconfig.ui.json` 的 `allowJs + checkJs` 做静态检查（`npm run check` 里跑；实测类型错误 120 → 0，见 ADR-028）。**不做 `.js → .ts` 批量转换**：JSDoc 断言在 `.ts` 里会失效，实测改扩展名后报 404 个错误 |
 | **行号固定在左侧（横向滚动不跟着走）** | 行号是 `.ce-line::before`，属于滚动内容，长行触发 `overflow-x` 后会被推出左边界。修法（已实现）：`scroll` 事件把 `scrollLeft` 写入 `--gutter-x`，行号 `left: calc(var(--gutter-x, 0px) - 46px)` 补偿，视觉位置恒为 10px；配不透明背景遮住滚到下面的正文（与 VSCode gutter 行为一致） |

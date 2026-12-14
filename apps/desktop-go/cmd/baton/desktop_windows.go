@@ -35,10 +35,8 @@ func runDesktop() error {
 		}
 		root = wd
 	}
+	// 空字符串 = 用内嵌前端（单 exe 形态）；设了环境变量才读磁盘，便于改前端即时生效
 	uiDir := os.Getenv("BATON_UI_DIR")
-	if uiDir == "" {
-		uiDir = defaultUIDir()
-	}
 
 	srv, err := server.Start(server.Options{
 		Port:  0, // 系统分配：避免固定端口被占导致「窗口打开但连不上」

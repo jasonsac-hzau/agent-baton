@@ -18,8 +18,8 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { zstdCompressSync } from 'node:zlib';
-import { encodeProjectPath as encodeWorkbuddy } from '../dist/src/adapters/workbuddy/locator.js';
-import { encodeProjectPath as encodeDsh } from '../dist/src/adapters/dsh/locator.js';
+import { encodeProjectPath as encodeWorkbuddy } from '../experiments/node-legacy/dist/src/adapters/workbuddy/locator.js';
+import { encodeProjectPath as encodeDsh } from '../experiments/node-legacy/dist/src/adapters/dsh/locator.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
@@ -169,7 +169,7 @@ async function seedFixture() {
 }
 
 function startServer() {
-  const child = spawn(process.execPath, [join(ROOT, 'bin', 'baton.mjs'), 'serve', '--port', '0'], {
+  const child = spawn(process.execPath, [join(ROOT, 'experiments', 'node-legacy', 'bin', 'baton.mjs'), 'serve', '--port', '0'], {
     cwd: WS,
     env: {
       ...process.env,
@@ -214,7 +214,7 @@ async function fetchJson(port, path) {
 }
 
 async function main() {
-  await readFile(join(ROOT, 'dist', 'src', 'cli', 'index.js'));
+  await readFile(join(ROOT, 'experiments', 'node-legacy', 'dist', 'src', 'cli', 'index.js'));
   await seedFixture();
   await mkdir(OUT_DIR, { recursive: true });
 

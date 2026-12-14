@@ -10,20 +10,22 @@ Baton 是一个多 agent 双向控制台：读取 WorkBuddy、dsh、CaDt-DataLen
 | ---------------------------------- | ------------------------------ | -------- |
 | **`01-plan/PROJECT-PLAN.md`**      | **项目定义、已定决策、语言分工、实施计划、风险**     | **生效·唯一计划来源** |
 | `00-charter/PRD.md`                | 初版需求文档（只读事实同步层定位）              | **已作废**，仅历史参考 |
-| `10-architecture/ARCHITECTURE.md`  | 分层、模块边界、关键流程、进程模型、错误与并发策略      | 待重写为三进程架构 |
-| `10-architecture/DATA-MODEL.md`    | SQLite 表结构、状态机、索引、迁移策略         | 待评审      |
+| **`10-architecture/ARCHITECTURE.md`** | **单进程架构：Go + WebView2、启动顺序、数据流、安全边界** | **V3.0 生效（2026-12-14）** |
+| `10-architecture/DATA-MODEL.md`    | SQLite 表结构、状态机、索引、迁移策略         | **已作废**（事实层删除，ADR-029） |
 | `10-architecture/WORKSPACE.md` | 工作区定义、三级归属判定、注册表、并行模型与限制 | 生效 |
 | `10-architecture/TECH-STACK.md`    | 运行时、语言分工、目录结构、构建与测试工具          | 生效       |
-| `20-spec/API.md`                   | HTTP 接口契约、错误码、Adapter 接口定义     | 待评审      |
-| `20-spec/EVENT-MODEL.md`           | 统一事件模型、三工具字段映射、摘要规则            | 待评审      |
-| `20-spec/ADAPTER-PROTOCOL.md`      | 插件协议：stdio JSON Lines、方法集、生命周期、错误码 | 生效       |
+| **`20-spec/API.md`**               | **HTTP 接口契约、错误码**（16 个方法-路由对，含 `since` 增量） | **V1.0 生效（2026-12-13）** |
+| `20-spec/EVENT-MODEL.md`           | 统一事件模型、三工具字段映射、摘要规则            | 生效（Go 侧逐条移植） |
+| `20-spec/ADAPTER-PROTOCOL.md`      | 插件协议：stdio JSON Lines、方法集、生命周期、错误码 | **已作废**（插件随 UIA 写入退役） |
 | `30-engineering/CONVENTIONS.md`    | 命名、代码、提交、评审、测试、依赖、发布规范         | 生效       |
 | `40-decisions/DECISIONS.md`        | 架构决策记录（ADR），含已否决方案             | 持续追加     |
 | `50-design/FRONTEND.md`            | 桌面端形态、视觉 token、交互与快捷键          | 视觉部分有效，交互待调 |
 | **`50-design/EDITOR-CORE.md`**     | **编辑器内核：文档模型、选区、撤销栈、折叠行映射、命令体系、阶段验收** | **生效·实现依据** |
 | `50-design/WORKBENCH-PANEL.md`     | 四栏布局、`/fs/*` 契约、保存与冲突            | 生效（§2.1 方案已被 ADR-027 推翻） |
+| `50-design/CHAT-AND-FOCUS.md`      | 聊天区可读性、扁平化方案、双击切窗口               | 部分实施     |
+| `50-design/ICONS-HIGHLIGHT-SETTINGS.md` | 文件图标、Prism 高亮、设置面板            | 已实施       |
 | `90-research/INPUT-SYNC-SURVEY.md` | 四类输入同步方案调研与决策建议（含 CLI 发现） | 待决策 |
-| `90-research/SEND-PATH.md`         | 发送通道方案：ACP / PTY / 剪贴板分流与开源实现扫描 | 待决策 |
+| `90-research/SEND-PATH.md`         | 发送通道方案：ACP / PTY / 剪贴板分流与开源实现扫描 | **决策已定**：只剩剪贴板（ADR-030） |
 | `90-research/DESKTOP-SYNC.md`      | 桌面端通信实测：wbipc 协议全解与「能否同步会话」结论 | **已实测**，结论明确 |
 | `90-research/SESSION-ARTIFACTS.md` | 三工具会话产物实测报告                    | **继续有效**，读取层依据 |
 
@@ -31,7 +33,7 @@ Baton 是一个多 agent 双向控制台：读取 WorkBuddy、dsh、CaDt-DataLen
 
 **新人上手**：本文件 → `01-plan/PROJECT-PLAN.md`（定位、决策、语言分工）→ `TECH-STACK.md` §3（骨架）→ `CONVENTIONS.md`
 
-**动手写代码前**：PROJECT-PLAN → `20-spec/ADAPTER-PROTOCOL.md` → 对应的 API / EVENT-MODEL → DECISIONS
+**动手写代码前**：PROJECT-PLAN → `10-architecture/ARCHITECTURE.md` → `20-spec/API.md` / `EVENT-MODEL.md` → DECISIONS
 
 **评审立项**：PROJECT-PLAN → FRONTEND（视觉）→ 90-research（读取层依据）
 

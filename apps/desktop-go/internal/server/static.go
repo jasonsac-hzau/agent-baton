@@ -1,12 +1,22 @@
 package server
 
 import (
+	"io/fs"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+
+	"baton/internal/assets"
 )
+
+// 前端资源三种来源，按优先级：
+//
+//  1. 磁盘目录（dev：改完刷新即见，不必重编）
+//  2. 内嵌 FS（release：单 exe，见 internal/assets 的 build tag 说明）
+//  3. 兜底说明页（干净克隆下 `go build` 也能跑起来）
 
 // mimeByExt 与 Node 版 `src/server/http-util.ts` 的表保持一致：
 // 前端只靠 Content-Type 判断能否内联预览，缺项会退化成下载。
@@ -30,6 +40,36 @@ var mimeByExt = map[string]string{
 	".ttf":   "font/ttf",
 	".txt":   "text/plain; charset=utf-8",
 	".md":    "text/markdown; charset=utf-8",
+}
+
+// unbuiltPage 是没有内嵌前端时的兜底页。
+const unbuiltPage = `<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8">
+<title>Baton · 前端未打包</title>
+<style>:root{color-scheme:dark}body{margin:0;display:grid;place-items:center;min-height:100vh;
+background:#1e1f22;color:#dfe1e5;font-family:system-ui,sans-serif}main{max-width:560px;padding:28px;
+line-height:1.7}h1{font-size:18px;margin:0 0 12px}code{background:#2b2d30;padding:2px 6px;border-radius:4px}
+p{color:#868a91;margin:8px 0}</style>
+<main><h1>前端未打包</h1>
+<p>当前二进制没有内嵌前端资源（编译时未带 <code>-tags assets</code>）。</p>
+<p>正式打包：<code>npm run build:desktop</code></p>
+<p>开发时直接读源码：<code>BATON_UI_DIR=apps/ui baton.exe</code></p></main></html>`
+
+// serveUI 依次尝试磁盘、内嵌、兜底页。
+func (s *Server) serveUI(urlPath string, w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	if s.UIDir != "" {
+		return serveStatic(s.UIDir, urlPath, w, r)
+	}
+	if embedded := assets.UI(); embedded != nil {
+		return serveEmbedded(embedded, urlPath, w, r)
+	}
+	if urlPath == "/" || urlPath == "/index.html" {
+		writeStatic(w, r, "text/html; charset=utf-8", []byte(unbuiltPage))
+		return true
+	}
+	return false
 }
 
 // ResolveStatic 把 URL 路径解析成磁盘路径，并保证结果落在 dir 之内。
@@ -61,9 +101,6 @@ func ResolveStatic(dir, urlPath string) (string, bool) {
 
 // serveStatic 命中返回 true；未命中（文件不存在）返回 false，由调用方回 404。
 func serveStatic(dir string, urlPath string, w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		return false
-	}
 	target, ok := ResolveStatic(dir, urlPath)
 	if !ok {
 		writeError(w, codeUsage, "路径越界", nil)
@@ -77,13 +114,40 @@ func serveStatic(dir string, urlPath string, w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		return false
 	}
+	writeStatic(w, r, mimeOf(target), body)
+	return true
+}
 
-	header := w.Header()
-	if mime, ok := mimeByExt[strings.ToLower(filepath.Ext(target))]; ok {
-		header.Set("Content-Type", mime)
-	} else {
-		header.Set("Content-Type", "application/octet-stream")
+// serveEmbedded 与 serveStatic 同语义，只是数据来自内嵌 FS。
+func serveEmbedded(fsys fs.FS, urlPath string, w http.ResponseWriter, r *http.Request) bool {
+	rel := strings.TrimPrefix(path.Clean("/"+urlPath), "/")
+	if rel == "" {
+		rel = "index.html"
 	}
+	// fs.ValidPath 会拒掉 `..`、绝对路径、反斜杠——内嵌 FS 下的越界防线
+	if !fs.ValidPath(rel) {
+		writeError(w, codeUsage, "路径越界", nil)
+		return true
+	}
+	body, err := fs.ReadFile(fsys, rel)
+	if err != nil {
+		return false
+	}
+	writeStatic(w, r, mimeOf(rel), body)
+	return true
+}
+
+func mimeOf(name string) string {
+	if mime, ok := mimeByExt[strings.ToLower(filepath.Ext(name))]; ok {
+		return mime
+	}
+	return "application/octet-stream"
+}
+
+func writeStatic(w http.ResponseWriter, r *http.Request, contentType string, body []byte) {
+	header := w.Header()
+	header.Set("Content-Type", contentType)
+	header.Set("Content-Length", strconv.Itoa(len(body)))
 	// WebView2 对 127.0.0.1 的空缓存偶有残留：改了前端却看到旧页面，
 	// 所以三件套都要下，只写 Cache-Control 不够。
 	header.Set("Cache-Control", "no-store, no-cache, must-revalidate")
@@ -91,8 +155,7 @@ func serveStatic(dir string, urlPath string, w http.ResponseWriter, r *http.Requ
 	header.Set("Expires", "0")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodHead {
-		return true
+		return
 	}
 	_, _ = w.Write(body)
-	return true
 }

@@ -172,6 +172,18 @@ fixture 必须脱敏（见 `TECH-STACK.md` §7）。禁止把真实会话文件�
 4. 错误码只能从 `API.md` 表里取，新增必须先改文档。
 5. 面向用户的文案不进 core，core 只返回码；文案在 cli / ui 层。
 
+### 4.3 Go（后端与桌面壳）
+
+| 项 | 约定 |
+| --- | --- |
+| 格式化 | 提交前 `gofmt -w .`；CI 用 `gofmt -l .` 断言为空 |
+| 静态检查 | `go vet ./...` 必须干净 |
+| 测试 | `go test ./...`；解析层改动必须同时跑 `TestGoldenParity`（与 `testdata/golden/` 逐字段对拍） |
+| 包边界 | `internal/adapters` 只依赖 `internal/domain`；`internal/workspace` **不得**反向 import adapters（用 `internal/wire` 注册式接线） |
+| 错误 | 用 `internal/shared/codes` 的码；HTTP 状态在 handler 里显式给（同一码可能对应多种状态） |
+| 平台代码 | Windows 专有逻辑放 `*_windows.go`，其余平台必须提供同签名桩，保证 `./...` 可编译 |
+| 注释 | 只写「为什么」。`//go:embed`、build tag、Win32 句柄生命周期这类易错点必须写清 |
+
 ## 8 依赖引入
 
 新增任何第三方依赖，必须先在 `DECISIONS.md` 加一条 ADR，说明四项：

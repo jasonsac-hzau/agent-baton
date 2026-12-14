@@ -16,3 +16,9 @@ apps/desktop/target/
 
 # AI 助手的工作日志 / 临时产物 / 跨会话记忆（.cadt/logs、.cadt/tmp、.cadt/memory）
 .cadt/
+
+# Go 打包时复制进来的前端资源（由 npm run assets 生成）
+apps/desktop-go/internal/assets/ui/
+
+# Node 版（已退役，作为 golden 生成器与 ACP 参考保留）
+experiments/node-legacy/dist/

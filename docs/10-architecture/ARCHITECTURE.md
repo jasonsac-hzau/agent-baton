@@ -1,247 +1,130 @@
-# Baton 架构设计
+# Baton 架构（单进程：Go + WebView2）
 
 | 项 | 内容 |
 | --- | --- |
 | 文档编号 | BATON-ARC-001 |
-| 版本 | **V2.0**（三进程架构） |
-| 状态 | 待评审 |
-| 最后更新 | 2026-12-07 |
-| 依赖文档 | `../01-plan/PROJECT-PLAN.md`、`DATA-MODEL.md`、`../20-spec/ADAPTER-PROTOCOL.md` |
+| 版本 | **V3.0**（单进程架构，取代 V2.0 三进程） |
+| 状态 | 生效 |
+| 最后更新 | 2026-12-14 |
+| 依赖文档 | `../01-plan/PROJECT-PLAN.md`、`../20-spec/API.md`、`../40-decisions/DECISIONS.md` |
 
-> V2 重写：定位由「只读事实同步层」改为「双向控制台」，架构从单进程改为三进程。V1 内容已作废。
+> V2.0 描述的是「Tauri 壳 + Node sidecar + 适配器插件」三进程模型。ADR-029 之后
+> 后端与壳合并为一个 Go 进程，适配器变成同进程的包，插件协议随 UIA 写入一起退役。
+> V1/V2 的内容已作废，只在 git 历史里。
 
 ## 1 设计目标
 
 | 目标 | 技术含义 |
 | --- | --- |
-| 统一读写 | 读各工具输出到一处，写回目标工具的输入框 |
-| 不接管执行逻辑 | 不决定 agent 怎么做，只传话与展示 |
-| 崩溃隔离 | 任一插件或渲染进程崩溃不影响其余功能 |
-| 默认安全 | 默认配置不引入可利用的本地攻击面 |
-| 可降级 | 写入失败时退回剪贴板，只读始终可用 |
+| 统一读 | 三工具会话产物读进一处，按工作区投影成消息 / 时间线 / 轮次 |
+| 不接管执行逻辑 | 不决定 agent 怎么做，只展示与传话 |
+| 单文件分发 | 一个 exe 自带前端与数据服务，用户侧零运行时前置 |
+| 默认安全 | 只监听回环、Host 白名单、Bearer 常量时间比较、路径双重沙箱 |
+| 可降级 | 发送只剩剪贴板一条路径，永不依赖合成输入（ADR-016/030） |
 
-## 2 三进程架构
+## 2 进程模型
 
 ```
-┌─────────────────────────────────────────┐
-│ Tauri 壳（Rust）                          │
-│   窗口 · 托盘 · 全局快捷键 · sidecar 生命周期  │
-│   └── WebView：原生 HTML/CSS/JS（零构建）    │
-└──────────────────┬──────────────────────┘
-                   │ HTTP + SSE（127.0.0.1，Bearer token）
-┌──────────────────▼──────────────────────┐
-│ Node 主进程（Tauri sidecar）              │
-│   ├── 读取器：jsonl / zstd 增量 tail        │
-│   ├── 聚合器：事件 → 「一轮」                │
-│   ├── 写入调度：选插件 → 调用 → 降级         │
-│   ├── 路由器：历史表现 + 配额（P3）           │
-│   └── 插件监督：spawn / 探活 / 重启          │
-└──────────────────┬──────────────────────┘
-                   │ stdio JSON Lines（见 ADAPTER-PROTOCOL.md）
-┌──────────────────▼──────────────────────┐
-│ 适配器插件（独立可执行文件）                  │
-│   workbuddy-uia.exe（Go）                 │
-│   dsh-uia.exe（Go）                       │
-│   clipboard（TS 内置，非独立进程）           │
-└─────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│ baton.exe（Go，Wails v3）                                 │
+│                                                          │
+│  ┌────────────────────────┐   ┌───────────────────────┐  │
+│  │ net/http（127.0.0.1:N） │   │ Wails 壳               │  │
+│  │  /            前端资源  │◀──│  窗口 URL = 服务地址   │  │
+│  │  /api/v1/*    数据面    │   │  托盘 / 全局快捷键      │  │
+│  └───────────┬────────────┘   │  单实例 / 关窗隐藏      │  │
+│              │                └───────────────────────┘  │
+│  ┌───────────▼────────────────────────────────────────┐  │
+│  │ 读取层  adapters/{workbuddy,dsh,datalens}           │  │
+│  │ 投影层  domain/{messages,timeline,turns,route}      │  │
+│  │ 状态层  workspace/{registry,discover,markers}       │  │
+│  │ 文件层  server/fs（沙箱 + ifMtime）                  │  │
+│  │ 系统层  winfocus（EnumWindows / SetForegroundWindow）│  │
+│  └────────────────────────────────────────────────────┘  │
+└──────────────────────────────────────────────────────────┘
+                        ▲
+                        │ 同一 origin，相对路径 fetch
+                  ┌─────┴──────┐
+                  │  WebView2  │  前端：原生 ESM + JSDoc 类型（checkJs）
+                  └────────────┘
 ```
 
-## 3 语言与职责边界（铁律）
+三条铁律：
 
-| 语言 | 只负责 | 不得触碰 |
+1. **界面只通过 HTTP 访问数据**，不直接读文件系统；同源因此不需要 CORS，也不解析 token。
+2. **适配器只做「读输出」**，不写库、不调模型。
+3. **主进程是唯一状态持有者**；重启后一切可从会话产物重建（注册表是唯一持久状态）。
+
+## 3 启动顺序
+
+1. `net.Listen("tcp", "127.0.0.1:0")` → 系统分配端口；`crypto/rand` 生成 32 字节 token。
+2. 起 HTTP 服务：`/health` 免鉴权（壳判断就绪），`/api/*` 校验 Bearer + Host，其余走前端资源。
+3. `application.New` 建 Wails 应用 → 建窗口，URL = `http://127.0.0.1:<port>/?token=…`。
+4. 托盘、`Ctrl+Shift+B`、单实例注册；关窗拦截为隐藏。
+5. 退出：托盘「退出」置位 → `app.Quit()` → `OnShutdown` 关服务。
+
+**为什么不固定端口、不硬编码 token**：V1/V2 的 Tauri 壳把窗口 URL 写进配置，被迫固定
+`7788` 与写死的 token（ADR-024/025 的补救都由此而来）。先起服务再建窗口就没有这个约束。
+
+## 4 数据流（读）
+
+```
+会话文件 ──► adapter 解析 ──► domain 纯函数投影 ──► JSON
+            （增量游标）      （消息/时间线/轮次）
+```
+
+| 工具 | 产物 | 解析要点 |
 | --- | --- | --- |
-| TypeScript | 读取、聚合、存储、路由、HTTP/SSE、插件管理 | Windows 原生 API |
-| Go | UIA 写入、窗口枚举、剪贴板 | 解析、存储、路由、任何业务逻辑 |
-| Rust | Tauri 窗口/托盘/快捷键/sidecar 生命周期 | 业务逻辑、文件解析 |
-| JS（WebView） | 渲染与交互 | 直接读写文件、直接调插件 |
+| WorkBuddy | `~/.workbuddy/projects/<enc>/<session>.jsonl` | 按字节游标增量；用户消息里的 `system-reminder` 等注入块剥掉 |
+| dsh | `~/.dsh/sessions/<enc>/<session>/session.v4.jsonl.zstd` | **多帧 zstd**：按 magic 拆帧逐帧解；末帧未写完（error 或 0 字节）不推进游标 |
+| CaDt-DataLens | `%APPDATA%\CandySweet\CaDt-DataLens\ai-sessions\…` | `msg` 三类角色；`header/truncate/tool/approval` 等结构记录丢弃 |
 
-违反即架构缺陷。评审逐条对照。
+三者都做进程内缓存（最多 4 个文件，按 mtime+size 失效），未变化时零解析；
+`/messages?since=` 稳态 ≈ 450 B / 8 ms。
 
-## 4 读取流程
+**保真手段**：`scripts/dump-golden.mjs` 用合成 fixture（`testdata/sessions/`）生成
+10 个端点的 golden 快照（时间戳/路径/游标/mtime 归一），Go 侧 `golden_test.go` 逐字段对拍。
 
-### 4.1 定位会话
+## 5 写入路径
 
-按项目根路径编码出工具目录（`../90-research/SESSION-ARTIFACTS.md` §5 已验证）：
+**只剩剪贴板**（ADR-030）：
 
-```
-WorkBuddy  ~/.workbuddy/projects/<enc>/*.jsonl                   未压缩，按字节偏移 tail
-dsh        ~/.dsh/sessions/<enc>/<session>/session.v4.jsonl.zstd 多帧 zstd，按帧增量
-DataLens   %APPDATA%/CandySweet/CaDt-DataLens/ai-sessions/<ws8>/<session>/session.v1.jsonl
-                                                                 未压缩，按工作区精确匹配
-```
+1. 输入框发送 → `navigator.clipboard.writeText`。
+2. 双击左侧好友 → `POST /api/v1/focus` → Go 原生 Win32 把目标窗口切到前台（失败则闪任务栏）。
+3. 用户 Ctrl+V。
 
-取 `mtime` 最新的文件为「当前会话」。**DataLens 不做「最近一条」回退**：串项目的日志比没有日志更糟，匹配失败时把已存在会话的工作区列进错误信息。
+目标应用丢弃合成输入的实测结论见 ADR-016。ACP / dsh Web 两条投递通道的代码保留在
+`experiments/node-legacy`（默认关闭，`BATON_ENABLE_ACP=1` 才启用），作为将来编排层的参考实现。
 
-### 4.2 增量读取
+## 6 文件面与安全边界
 
-| 格式 | 游标 | 失效判定 |
-| --- | --- | --- |
-| JSONL | 字节偏移 | 文件大小小于偏移，或首行 hash 变化 |
-| zstd | `seq` 值 | seq 不连续，或文件被替换 |
-
-游标存 `sessions` 表，**存位置不存内容**。
-
-### 4.3 「一轮」的聚合
-
-这是面板正确性的核心，规则如下：
-
-```
-一轮 = 一个 ask 事件（用户输入）起，到下一个 ask 事件前止
-```
-
-```ts
-interface Turn {
-  readonly id: string;
-  readonly sessionId: string;
-  readonly startedAt: string;
-  readonly endedAt: string | null;    // null = 进行中
-  readonly userInput: StreamEvent;    // kind = ask
-  readonly steps: StreamEvent[];      // mod / cmd / read / dec，按时间序
-  readonly toolCalls: number;
-  readonly failures: number;
-  readonly tokenDelta: number | null;
-}
-```
-
-**已知风险**：一轮可能包含上百个步骤，UI 必须支持折叠；聚合准确率由 P0 验证。
-
-### 4.4 推送
-
-主进程把新事件通过 SSE 推给 WebView，**不落库**。
-
-> **实现现状（P1）**：前端用 3 秒轮询 `GET /api/v1/turns` 代替 SSE——本地服务下流量可忽略，实现简单。P2 接入 SSE，届时改为「事件到达 → 拉取一次」。
->
-> **传输优化**：`detail` 参数指定某一轮，只有该轮保留 `reply` 的全文（`StreamEvent.content`），其余剥离，避免每轮几百字全文撑大响应。
-
-**决定不持久化事件内容**：会话文件已是事实来源，再存一份会造成双写、隐私面扩大、库体积膨胀。数据库只存游标与统计（见 `DATA-MODEL.md`）。
-
-## 5 写入流程
-
-### 5.1 三级降级
-
-写入有两种语义，**不能混用**：
-
-```
-① 插话（往当前会话补一句）
-用户输入 → 主进程
-   ├─ L1 插件声明 write=true？ → write（超时 10s）→ 失败降 L3
-   ├─ L2 CDP（仅当用户显式开启，M3）
-   └─ L3 剪贴板 → 前端复制 + 提示 Ctrl+V
-
-② 派发（让目标工具起一个独立会话干活）
-用户输入 → POST /api/v1/dispatch → codebuddy-cli 适配器
-   ├─ 定位 CLI（npm 版 → 桌面端 lite 版）
-   ├─ 清空继承的 CODEBUDDY_* 环境
-   ├─ spawn: -p <prompt> --session-id baton-<taskId> --output-format json [--tools ""]
-   └─ 解析 JSON 取 result / session_id / usage → 失败提示 + 可退回 ①
-```
-
-**区分理由**：① 的成本是 0，② 固定约 6.1k input tokens。混在一起会让用户误判成本。详见 `../40-decisions/DECISIONS.md` ADR-017。
-
-**当前 WorkBuddy 落在 L3**：插件如实声明 `write: false`，因为该应用忽略一切合成输入（见 §5.3）。这不影响它作为**读取**目标的完整可用性。
-
-**CDP 默认关闭**（ADR-012）。开启前展示风险说明，每次会话重新确认。
-
-### 5.2 写入幂等
-
-`write` **不得自动重试**——重试造成重复发送。失败即降级，由用户决定是否重发。
-
-### 5.3 为什么 WorkBuddy 不能程序写入（实测结论）
-
-| 通道 | 结果 |
+| 边界 | 做法 |
 | --- | --- |
-| `SendInput` 键盘注入 | 字符不出现。同一进程向 Edge 地址栏注入正常 → 非环境问题，是该应用自身的输入过滤 |
-| `PostMessage` `WM_CHAR` / `WM_KEYDOWN` | 无效 |
-| `WM_PASTE` | 无效 |
-| UIA `ValuePattern.SetValue` | 无障碍值改变，编辑器内部模型不变 |
+| 路径逃逸 | 字面 `resolve` + `realpath` 双重校验；目标不存在时校验父目录；越界 403 |
+| DNS rebinding | `Host` 必须是 `127.0.0.1:<port>` / `localhost:<port>`，否则 403 |
+| 鉴权 | `Authorization: Bearer <token>`，常量时间比较；`/health` 例外 |
+| 静默覆盖 | 已存在文件写入必须带 `ifMtime`（缺失也 409），容差 ±1ms，409 带回磁盘当前内容 |
+| 体积 | 读 2 MB / 写 4 MB / 二进制回流 32 MB，超限显式报错 |
+| SVG 注入 | `/fs/raw` 带 `nosniff` + `CSP: default-src 'none'` |
 
-`SetValue` 能改到可见文字，但绕过输入事件：此后用户无法编辑/删除，回车也不提交。**因此禁止使用**，插件声明 `write: false`。
+## 7 依赖与构建
 
-**通用规则**：插件必须如实声明能力。宁可声明「不能写」，也不要保留一条会损坏用户数据的路径——错误的能力声明比缺失的能力危害大得多。
-
-### 5.4 目标定位与前台校验（实测三条硬约束）
-
-| 约束 | 原因 | 实现 |
+| 依赖 | 用途 | 备注 |
 | --- | --- | --- |
-| 按进程名匹配窗口 | 浏览器标签标题里也会出现 `WorkBuddy` | `WorkBuddy-app.exe` 优先，窗口名只兜底 |
-| 排除自引用文档 | WorkBuddy 内嵌预览面板会渲染 Baton 控制台，它自己也是 `DocumentControl` | 按文档名 `Baton 控制台` 跳过其下所有编辑控件 |
-| 提交前校验前台 | `SendKeys` 是全局按键，前台不是目标应用时回车会打进控制台自己的输入框，触发递归发送 | `activate()` 校验前台进程 PID，不通直接失败，不盲按 |
+| `github.com/wailsapp/wails/v3` | 壳：窗口/托盘/快捷键/单实例 | v3.1.0 |
+| `github.com/klauspost/compress/zstd` | dsh 多帧解压 | 纯 Go |
+| `golang.org/x/sys/windows` | 窗口枚举与前台化 | 纯 Go |
 
-**这三条都是先踩坑后总结的（2026-12-07 一次真实「点击发送失败」暴露前两条），不是预防性设计。**
+前端资源通过 build tag 内嵌：`npm run build:desktop` = 复制 `apps/ui` 到
+`apps/desktop-go/internal/assets/ui`（gitignore）+ `go build -tags assets`。
+不带 tag 的 `go build` 走桩实现（页面提示「前端未打包」），保证干净克隆可直接编译。
 
-### 5.5 读取路径的性能红线
+## 8 与 V2 文档的关系
 
-面板每 3 秒轮询一次，会话文件在真实使用中会涨到 10MB 以上。**全量重解析不可接受**：
-
-| 做法 | 实测 | 后果 |
-| --- | --- | --- |
-| 每次全量解析 10MB | 1.7–3.5s | Node 单线程被占满，`/health` 排队 1.67s，所有交互（含点击发送）延迟数秒 |
-| 按字节游标增量解析 | **2ms（暖态）** | 无变化时零解析，新增行只解析新增部分 |
-
-实现要点（`src/server/session-cache.ts`）：
-
-1. 游标是**绝对字节偏移**，停在最后一个完整换行之后；末尾半行留在磁盘上，下次补全后才计入。
-2. 文件缩短（轮转/重写）视为游标失效，重建缓存，不报错。
-3. 缓存按路径存最近 4 份，超出淘汰最旧。
-4. `seq` 必须用真实行号，不能按批次从 1 重排——否则跨批次的排序会乱（有单测锁死）。
-
-**红线**：任何周期性读取都必须先算「单次成本 × 频率」。3 秒 × 3 秒 = 100% 占用，这类问题在功能测试里完全看不出来。
-
-## 6 插件监督
-
-| 场景 | 行为 |
+| V2 内容 | 处置 |
 | --- | --- |
-| 首次写入 | 懒加载 spawn，probe 握手（超时 5s） |
-| `protocol != 1` | 拒绝加载，标记需更新 |
-| `available = false` | 标记不可用，不重试（等下次会话） |
-| 单次调用超时 | 终止进程，标记 `ADAPTER_TIMEOUT` |
-| 进程崩溃 | 指数退避重启（1s/2s/4s），连续 3 次失败禁用 |
-| 主进程退出 | shutdown → 3s → SIGTERM → 3s → SIGKILL |
-
-**插件必须无状态**：主进程重启后能重新 spawn 恢复。
-
-## 7 进程模型
-
-| 形态 | 进程 | 数据库 |
-| --- | --- | --- |
-| 开发（`baton serve`） | Node + 浏览器 | 主进程独占 |
-| 桌面（Tauri） | Rust 壳 + Node sidecar + N 个插件 + WebView | sidecar 独占 |
-| CLI | Node 单进程 | 直接打开 |
-
-**并发写**：SQLite WAL + `busy_timeout=5000`，短事务。冲突返回 `BATON_E_DB_BUSY`，不自动重试。
-
-## 8 错误处理
-
-统一 `Result` 类型，三层映射（码 → CLI 退出码 / HTTP 状态），与 `../20-spec/API.md` §1.2 共用错误码表。
-
-**插件错误必须原样保留 `detail`**，否则诊断时分不清「应用没开」和「控件找不到」。
-
-## 9 可观测性
-
-| 项 | 方案 |
-| --- | --- |
-| 日志 | 结构化 JSONL → `~/.baton/logs/` |
-| 插件调用 | 全部落 `adapter_runs`，含耗时与错误 |
-| 隐私 | 日志不记消息正文、不记会话原文 |
-| 诊断 | `baton doctor`：插件可用性、游标有效性、库完整性 |
-
-## 10 边界（不做的四件事）
-
-| 不做 | 原因 |
-| --- | --- |
-| spawn agent 进程、持其 stdin | 串行场景无收益，且与「不接管执行逻辑」冲突 |
-| 内嵌终端 / 渲染 TUI | 窄栏显示 TUI 会崩，且丢失结构化事件能力 |
-| 修改目标应用文件 | 含 `app.asar`、配置、数据库 |
-| 默认开启调试端口 | 未认证本地后门（ADR-012） |
-
-## 11 技术债（已知）
-
-| 债务 | 影响 | 计划 |
-| --- | --- | --- |
-| ~~UIA 在 Electron 上暴露不全~~ | **已验证可用（2026-12-07）**：ValuePattern 可读可写，IsReadOnly=false | 已消解 |
-| 控制台被嵌在目标工具内预览 | 自引用：会把控制台自己的输入框当成目标 | 按文档名排除，见 §5.4 |
-| 全局按键落到错误窗口 | 前台不是目标时回车会打进控制台，递归发送 | 提交前校验前台进程，见 §5.4 |
-| 「一轮」聚合规则未经真实数据检验 | 面板可能混轮 | P0 验证 |
-| `node:sqlite` 实验特性 | API 可能变更 | 收敛在 `db/driver.ts` |
-| zstd 无法按字节偏移 | 大文件需整体解压 | 超 5MB 落解压缓存 |
-| 双语言构建链 | CI 复杂度上升 | Go 严格限 3 项能力 |
+| 三进程 / sidecar 生命周期 / 父进程看护 | 作废（单进程后不存在） |
+| 适配器插件协议（stdio JSON Lines） | 作废；`ADAPTER-PROTOCOL.md` 仅历史参考 |
+| SQLite Board / 事实层 | 作废（控制台从未使用，ADR-029 删除） |
+| 读取层字段映射（`EVENT-MODEL.md`） | **继续有效**，Go 侧逐条移植 |
+| 工作区三级判定（`WORKSPACE.md`） | **继续有效** |

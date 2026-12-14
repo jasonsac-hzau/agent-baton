@@ -85,7 +85,11 @@ func serve(argv []string) error {
 	}
 
 	if uiDir == "" {
-		uiDir = defaultUIDir()
+		// 源码树里跑（go run / 普通 build）：直接读 apps/ui，改前端不必重编。
+		// 找不到源码目录就留空，交给内嵌 FS（release 形态）。
+		if dir := defaultUIDir(); isDir(dir) {
+			uiDir = dir
+		}
 	}
 
 	srv, err := server.Start(server.Options{
@@ -106,6 +110,12 @@ func serve(argv []string) error {
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop
 	return srv.Close()
+}
+
+// isDir 判断路径是否为目录。
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // defaultUIDir 从二进制位置反推仓库内的 apps/ui。
