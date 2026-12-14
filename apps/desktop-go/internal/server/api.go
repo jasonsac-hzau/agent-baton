@@ -16,6 +16,11 @@ import (
 // 不做通用路由表：端点数量固定（14 条路径），显式分支比反射式 mux 更容易
 // 与 docs/20-spec/API.md 逐条对照，也省掉一层匹配开销。
 func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, u *url.URL) bool {
+	// 文件面是一族端点（/fs/list|read|raw|stat|write），前缀匹配优先
+	if s.handleFs(w, r, u) {
+		return true
+	}
+
 	switch u.Path {
 	case "/api/v1/workspaces":
 		s.handleWorkspaces(w, r, u)

@@ -214,6 +214,9 @@ func TestGoldenParity(t *testing.T) {
 		{"messages-incremental", "/api/v1/messages?agent=all&since=2030-01-01T00:00:00.000Z&workspace=" + ws},
 		{"timeline", "/api/v1/timeline?limit=50&workspace=" + ws},
 		{"turns-workbuddy", "/api/v1/turns?agent=workbuddy&limit=10&workspace=" + ws},
+		{"fs-list", "/api/v1/fs/list?path=.&workspace=" + ws},
+		{"fs-read", "/api/v1/fs/read?path=README.md&workspace=" + ws},
+		{"fs-stat", "/api/v1/fs/stat?path=src/a.ts&workspace=" + ws},
 	}
 
 	norm := normalizer{
