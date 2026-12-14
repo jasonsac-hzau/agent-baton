@@ -63,6 +63,12 @@
 4. 托盘、`Ctrl+Shift+B`、单实例注册；关窗拦截为隐藏。
 5. 退出：托盘「退出」置位 → `app.Quit()` → `OnShutdown` 关服务。
 
+**关窗隐藏的落地方式（实测踩过）**：不能在 `WindowClosing` 事件里 `Cancel() + Hide()` ——
+Wails v3 的窗口会进入「已请求关闭」状态，之后 `Show()` 不生效（`IsVisible()` 恒 false），
+表现是「关到托盘后快捷键和重复启动都拉不回来」。正确做法是在
+`WindowsOptions.WndProcInterceptor` 里吞掉 `WM_CLOSE`（异步 `Hide()` 后 `return 0, true`），
+再用一个显式的 `hidden` 标志驱动 托盘 / 快捷键 / 重复启动 三个入口的 toggle。
+
 **为什么不固定端口、不硬编码 token**：V1/V2 的 Tauri 壳把窗口 URL 写进配置，被迫固定
 `7788` 与写死的 token（ADR-024/025 的补救都由此而来）。先起服务再建窗口就没有这个约束。
 

@@ -11,7 +11,6 @@ import (
 	"os"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
-	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"baton/internal/server"
 	"baton/internal/wire"
@@ -49,6 +48,9 @@ func runDesktop() error {
 	}
 
 	var win *application.WebviewWindow
+	// 供 SingleInstance 回调引用（回调可能在 win 赋值之后才触发）
+	var showWindow func()
+	var hideWindow func()
 	quitting := false
 
 	app := application.New(application.Options{
@@ -57,15 +59,26 @@ func runDesktop() error {
 		Windows: application.WindowsOptions{
 			// 关掉「最后一个窗口关闭即退出」：托盘常驻是本应用的默认形态
 			DisableQuitOnLastWindowClosed: true,
+			// 关窗拦截必须在这一层：Wails v3 的 WindowClosing 事件里 Cancel() 之后，
+			// 窗口会进入「已请求关闭」状态，再 Show() 不生效（实测 IsVisible 恒 false，
+			// 快捷键与重复启动都拉不回来）。改为在窗口过程里吞掉 WM_CLOSE，
+			// 只做隐藏，窗口状态不受影响。
+			WndProcInterceptor: func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (uintptr, bool) {
+				const wmClose = 0x0010
+				if msg == wmClose && !quitting {
+					// 在窗口过程里异步隐藏：同步调用会重入消息循环
+					go hideWindow()
+					return 0, true
+				}
+				return 0, false
+			},
 		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "com.baton.agent-baton",
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
 				// 重复双击：把已存在的窗口拉到前台，而不是再起一个（再起会占用第二份端口与 token）
-				if win != nil {
-					win.UnMinimise()
-					win.Show()
-					win.Focus()
+				if showWindow != nil {
+					showWindow()
 				}
 			},
 		},
@@ -83,23 +96,29 @@ func runDesktop() error {
 		BackgroundColour: application.RGBA{Red: 30, Green: 31, Blue: 34, Alpha: 255},
 	})
 
-	// 关窗只隐藏：托盘图标与服务都保留，Ctrl+Shift+B 或托盘菜单再唤出
-	win.OnWindowEvent(events.Common.WindowClosing, func(event *application.WindowEvent) {
-		if quitting {
-			return
-		}
-		event.Cancel()
-		win.Hide()
-	})
-
-	toggle := func() {
-		if win.IsVisible() {
-			win.Hide()
-			return
-		}
+	// 关窗只隐藏：托盘图标与服务都保留，Ctrl+Shift+B 或托盘菜单再唤出。
+	//
+	// `hidden` 自己记账，不靠 `win.IsVisible()`：窗口过程里吞掉 WM_CLOSE 后，
+	// 可见性状态在 Wails 内部与原生窗口之间可能短暂不一致，用显式状态与所有入口
+	// （关窗、托盘、快捷键、重复启动）共享，toggle 才是确定的。
+	hidden := false
+	showWindow = func() {
+		hidden = false
 		win.UnMinimise()
 		win.Show()
 		win.Focus()
+	}
+	hideWindow = func() {
+		hidden = true
+		win.Hide()
+	}
+
+	toggle := func() {
+		if hidden {
+			showWindow()
+			return
+		}
+		hideWindow()
 	}
 
 	tray := app.SystemTray.New()
@@ -111,8 +130,8 @@ func runDesktop() error {
 	}
 
 	menu := app.NewMenu()
-	menu.Add("显示窗口").OnClick(func(*application.Context) { win.UnMinimise(); win.Show(); win.Focus() })
-	menu.Add("隐藏窗口").OnClick(func(*application.Context) { win.Hide() })
+	menu.Add("显示窗口").OnClick(func(*application.Context) { showWindow() })
+	menu.Add("隐藏窗口").OnClick(func(*application.Context) { hideWindow() })
 	menu.AddSeparator()
 	menu.Add("退出 Baton").OnClick(func(*application.Context) {
 		quitting = true
@@ -126,7 +145,11 @@ func runDesktop() error {
 		fmt.Fprintf(os.Stderr, "全局快捷键注册失败（可能被占用）：%v\n", shortcutErr)
 	}
 
-	fmt.Printf("Baton 桌面壳已启动\n  地址：%s\n  项目：%s\n  前端：%s\n", srv.URL, root, uiDir)
+	uiSource := uiDir
+	if uiSource == "" {
+		uiSource = "内嵌（单 exe）"
+	}
+	fmt.Printf("Baton 桌面壳已启动\n  地址：%s\n  项目：%s\n  前端：%s\n", srv.URL, root, uiSource)
 	return app.Run()
 }
 
