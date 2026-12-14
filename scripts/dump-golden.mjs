@@ -54,6 +54,10 @@ const ENDPOINTS = [
 ];
 
 const WS_POSIX = WS.replaceAll('\\', '/');
+/** fixture 根（ws 的上一级）：sessionPath 落在 home/ 下，不在 ws 里，必须一起归一 */
+const ROOT_POSIX = FIXTURE_ROOT.replaceAll('\\', '/');
+/** 三工具的目录编码里内嵌了绝对路径，快照里统一成 __ENC__ 才能跨机器比较 */
+const ENCODED = encodeWorkbuddy(WS);
 
 function toPosix(value) {
   return value.replaceAll('\\', '/');
@@ -77,9 +81,14 @@ function normalize(value, key = '') {
   if (typeof value === 'string') {
     if (key === 'cursor') return '__CURSOR__';
     if (value.startsWith('__FIXTURE__')) return value;
+    // 编码后的项目目录名内嵌了绝对路径，只能整段替换，不能按前缀归一
+    if (value.includes(ENCODED)) value = value.replaceAll(ENCODED, '__ENC__');
     const posix = toPosix(value);
+    // 长前缀优先：ws 在 fixture 根之下，先比 ws 才能得到 `__FIXTURE__/src/a.ts` 这种相对形态
     if (posix === WS_POSIX) return '__FIXTURE__';
     if (posix.startsWith(`${WS_POSIX}/`)) return `__FIXTURE__${posix.slice(WS_POSIX.length)}`;
+    if (posix === ROOT_POSIX) return '__FIXTURE_ROOT__';
+    if (posix.startsWith(`${ROOT_POSIX}/`)) return `__FIXTURE_ROOT__${posix.slice(ROOT_POSIX.length)}`;
     if (ISO_RE.test(value)) return '__TS__';
     return value;
   }

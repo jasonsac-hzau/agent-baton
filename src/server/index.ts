@@ -7,7 +7,7 @@ import { handleRouteRequest } from './routes/route.js';
 import { handleWorkspaceRequest, resolveWorkspacePath } from './routes/workspace.js';
 import { handleViewRequest } from './routes/views.js';
 import { HTTP_STATUS, type ErrorCode } from '../shared/codes.js';
-import { runTask, status as cliStatus } from '../adapters/codebuddy-cli/index.js';
+import { runTask } from '../adapters/codebuddy-cli/index.js';
 import { isAgentKey } from '../ports/channel.js';
 import type { ChannelRegistry } from '../channels/registry.js';
 import { MIME, readBody, sendError, sendJson } from './http-util.js';
@@ -91,10 +91,11 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 
     if (url.pathname === '/api/v1/health') {
       const active = resolveWorkspacePath(url, options.projectRoot);
+      // dispatch 字段随 CLI 派发一起删除（API.md V1.0 §2.1）：它会把本机绝对路径
+      // 写进响应，而前端早已不再据此显示派发入口。
       sendJson(res, 200, {
         ok: true,
         version: '0.1.0',
-        dispatch: { ...cliStatus(), enabled: process.env.BATON_ENABLE_DISPATCH === '1' },
         workspace: active.ok ? active.data : options.projectRoot,
       });
       return;

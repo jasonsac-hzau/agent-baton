@@ -1,7 +1,7 @@
 {
   "agent": "workbuddy",
   "session": "session-fixture-01",
-  "sessionPath": "C:\\sac\\agent-baton\\.cadt\\tmp\\golden-fixture\\home\\.workbuddy\\projects\\C-sac-agent-baton-.cadt-tmp-golden-fixture-ws\\session-fixture-01.jsonl",
+  "sessionPath": "__FIXTURE_ROOT__/home/.workbuddy/projects/__ENC__/session-fixture-01.jsonl",
   "turns": [
     {
       "id": "session-fixture-01-0",

@@ -5,8 +5,8 @@
     "health": {
       "path": "/api/v1/health?workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
       "file": "health.json",
-      "bytes": 301,
-      "sha256": "90e0d76abae516d7afeb9b3e5cf79b9c9edfff48a11b30f6498efb5f1311ca92"
+      "bytes": 69,
+      "sha256": "3ad46364275baa581d40ba6f5cbcef80413293393130d77d1cdf7c5018142b9e"
     },
     "workspaces": {
       "path": "/api/v1/workspaces?workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
@@ -35,8 +35,8 @@
     "turns-workbuddy": {
       "path": "/api/v1/turns?agent=workbuddy&limit=10&workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
       "file": "turns-workbuddy.json",
-      "bytes": 1950,
-      "sha256": "bcdc41397bd46641f3d04dff4e32d520b7722680ec85ab48a185b6032be09ad1"
+      "bytes": 1875,
+      "sha256": "a36195d51418262da26d65ddfa4410f734539f8193fb6277608bf1b3ca79fe7c"
     },
     "fs-list": {
       "path": "/api/v1/fs/list?path=.&workspace=C%3A/sac/agent-baton/.cadt/tmp/golden-fixture/ws",
