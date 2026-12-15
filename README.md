@@ -12,7 +12,7 @@
 | 读三工具会话（workbuddy / dsh / datalens） | ✅ Go 版已与 Node 基准逐字段对拍一致 |
 | 工作区：自动发现、纳管、切换、多工作区并行 | ✅ |
 | 聊天界面：好友列表 / 群聊 / 定位轨 / `since` 增量 | ✅ 稳态增量 ≈ 450 B / 8 ms |
-| 工作台：文件树、编辑器内核（P0–P10）、预览、Markdown | ✅ 前端零构建，`checkJs` 类型检查 0 错误 |
+| 工作台：文件树、编辑器内核（P0–P10）、预览、Markdown | ✅ 前端 `.ts` 源码 → `tsc` 产出，类型检查 0 错误 |
 | 文件读写（含 `ifMtime` 冲突检测） | ✅ |
 | 窗口聚焦：双击好友把目标工具切到前台 | ✅ 原生 Win32（原 Python 插件已退役） |
 | 发送 | ⚠️ 仅剪贴板（目标应用丢弃一切合成输入，见 ADR-016/030） |
@@ -36,9 +36,11 @@ npm run build:desktop        # tsc 产出前端 + 复制资源 + Go 编译 → d
 开发：前端是 `.ts` 源码（`apps/ui/js`），`tsc` 产出到 `apps/ui/dist`，改完由 watch 自动重编：
 
 ```bash
-npm run watch:ui             # 另开一个终端持续编译前端
-# 后端（--ui-dir 指向产物目录，不走内嵌）
-BATON_UI_DIR=apps/ui/dist go run ./apps/desktop-go/cmd/baton serve --port 7788
+npm run watch:ui             # 另开一个终端持续编译前端（tsc -w → apps/ui/dist）
+# 后端：在 apps/desktop-go 模块里跑 serve，--ui-dir 指向 tsc 产物
+go run -C apps/desktop-go ./cmd/baton serve --port 7788 --ui-dir ../ui/dist
+# 或直接用已构建的二进制
+./dist/baton.exe serve --port 7788 --ui-dir apps/ui/dist
 
 # 启动输出形如
 #   BATON_READY port=7788
@@ -51,7 +53,6 @@ BATON_UI_DIR=apps/ui/dist go run ./apps/desktop-go/cmd/baton serve --port 7788
 | --- | --- |
 | `baton.exe` | 无参数 = 桌面模式（窗口 + 托盘） |
 | `baton.exe serve [--port 0] [--root <目录>] [--ui-dir <目录>]` | 只起服务，浏览器访问 |
-| `baton.exe workspace scan` | 扫描本机有会话痕迹的目录（只读，尚未接进 CLI） |
 | `baton.exe --help` | 用法 |
 
 > 成品用 `-H windowsgui` 链接（双击不弹黑框），CLI 模式会自动 `AttachConsole`
