@@ -29,15 +29,16 @@
 
 ```bash
 npm install
-npm run build:desktop        # 复制前端 + Go 编译 → dist/baton.exe（≈14 MB）
+npm run build:desktop        # tsc 产出前端 + 复制资源 + Go 编译 → dist/baton.exe（≈14 MB）
 ./dist/baton.exe             # 双击等价：开窗口、托盘常驻
 ```
 
-开发时常驻后端、前端改完刷新即见：
+开发：前端是 `.ts` 源码（`apps/ui/js`），`tsc` 产出到 `apps/ui/dist`，改完由 watch 自动重编：
 
 ```bash
-# 后端（--ui-dir 指向源码目录，不走内嵌）
-go run ./cmd/baton serve --port 7788 --ui-dir ../../apps/ui    # 在 apps/desktop-go 下执行
+npm run watch:ui             # 另开一个终端持续编译前端
+# 后端（--ui-dir 指向产物目录，不走内嵌）
+BATON_UI_DIR=apps/ui/dist go run ./apps/desktop-go/cmd/baton serve --port 7788
 
 # 启动输出形如
 #   BATON_READY port=7788
@@ -59,8 +60,9 @@ go run ./cmd/baton serve --port 7788 --ui-dir ../../apps/ui    # 在 apps/deskto
 ## 开发
 
 ```bash
-npm run verify        # 前端类型检查 + 编辑器断言 + Node 遗留测试（171）
+npm run check         # 前端 tsc 产出 + 编辑器断言（138）
 npm run verify:go     # go vet + go test（32 项，含 golden 对拍）
+npm run verify        # 含 Node 遗留测试（171，仅 golden 对照用）
 npm run golden        # 用合成 fixture 重新导出 testdata/golden/
 ```
 
@@ -73,7 +75,7 @@ npm run golden        # 用合成 fixture 重新导出 testdata/golden/
 ## 目录
 
 ```
-apps/ui/                 前端（原生 ESM + JSDoc 类型，无构建步骤）
+apps/ui/                 前端（TypeScript 源码 → tsc 产出到 dist/，不打包）
 apps/desktop-go/         Go 后端 + Wails v3 壳
   internal/{server,adapters,domain,workspace,winfocus,assets,wire,shared}
   cmd/baton/             入口（桌面模式 / CLI）

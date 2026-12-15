@@ -276,5 +276,5 @@ registerCommand(id, { run, when })   // when: 'editorFocus' | 'findOpen' | 'alwa
 | 配对表不按语言分 | 只用一套 `()[]{}"'\``。按语言区分要维护一张语言→配对表，而实测 90% 场景就是这六对；差异（如 JSX 的 `{`、Python 的三引号）留到 P8 注释切换时一并处理 |
 | 缩进一律插空格 | 按 Tab 插入 N 个空格而不是 `\t`，这样列号与字符偏移一一对应，反缩进的「删到上一个 tab 停位」才可精确计算。文件里已有的 `\t` 照常渲染（`tab-size`）但不会被 Tab 键再产生 |
 | 不用 Web Component / Shadow DOM | 选区与 Prism span 在 shadow 边界上的行为差异会引入新坑，收益不足 |
-| 不加前端构建步骤 | 仍是原生 ESM，靠 `tsconfig.ui.json` 的 `allowJs + checkJs` 做静态检查（`npm run check` 里跑；实测类型错误 120 → 0，见 ADR-028）。**不做 `.js → .ts` 批量转换**：JSDoc 断言在 `.ts` 里会失效，实测改扩展名后报 404 个错误 |
+| ~~不加前端构建步骤~~ → **改 `.ts` 源码** | 2026-12-15 起前端为 `.ts` 源码、`tsc` 产出到 `apps/ui/dist/`（ADR-031 取代 ADR-028）；编辑器内核的 138 条纯逻辑断言改为从 dist 导入，行为不变 |
 | **行号固定在左侧（横向滚动不跟着走）** | 行号是 `.ce-line::before`，属于滚动内容，长行触发 `overflow-x` 后会被推出左边界。修法（已实现）：`scroll` 事件把 `scrollLeft` 写入 `--gutter-x`，行号 `left: calc(var(--gutter-x, 0px) - 46px)` 补偿，视觉位置恒为 10px；配不透明背景遮住滚到下面的正文（与 VSCode gutter 行为一致） |

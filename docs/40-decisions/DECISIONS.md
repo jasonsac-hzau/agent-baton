@@ -666,3 +666,31 @@
 4. Go 版不实现 `/send` `/channels` `/dispatch`。
 
 **后果**：正面——发送路径零跨进程投递、零权限面；将来做编排时 ACP client（已实测握手/流式/权限拒绝）可作参考实现。负面——用户需手动切窗口粘贴；「已投递」这类状态提示消失（改为「已复制 N 字」）。
+
+## ADR-031 前端改为 `.ts` 源码 + tsc 产出，取消「零构建」
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-15 |
+| 取代 | ADR-028（前端用 `checkJs`，不做 .ts 转换） |
+| 关联 | `../../tsconfig.ui.json`、`../../scripts/build-ui-assets.mjs`、`../10-architecture/ARCHITECTURE.md` §7 |
+
+**背景**：ADR-028 因「`.js → .ts` 后 tsc 报 404 个错误」选择保留 `.js + checkJs`。需求方明确要 **Go + TS 源码**（前端真正 `.ts`），于是重新测量并逐项修复。
+
+**实测数据**（26 个文件改名 `.ts`，沿用当时 tsconfig 的 S0 档：`strictNullChecks` 开、`noImplicitAny` 关）：
+- 总计 **390 个错误**：`TS2339` 属性不存在 219、`TS18047` 可能为 null 75、`TS2345` 参数不匹配 57、`TS2322` 不可赋值 21，其余 18；
+- 分布集中：`app` 104、`editor` 90、`code-editor` 66、`filetree` 23（四者占 73%）；`editor/**` 纯逻辑 11 文件合计 70；`model/textops/highlight/icons` 四个文件 0 错；
+- 打开 `noImplicitAny`（S1）为 670 个 — 本轮不做，留作后续阶梯。
+
+**决策**：
+
+1. 前端源码为 `.ts`（`apps/ui/js/**/*.ts`），`tsc -p tsconfig.ui.json` 逐文件产出 ESM 到 `apps/ui/dist/`；**不引入打包器**。
+2. `index.html` 作为模板引用产物（`./app.js`、`./workbench.js`）；`npm run assets` = tsc → 拷静态壳（index.html / style.css / vendor）进 dist → 复制整份 dist 到 `apps/desktop-go/internal/assets/ui` 供 `//go:embed`。
+3. 开发流：`npm run watch:ui` + `BATON_UI_DIR=apps/ui/dist`；`npm run check` = `build:ui` 后跑 `scripts/check-editor.mjs`（改为从 dist 导入，138 条断言不变）。
+4. 新增三份类型文件：`types.ts`（与 API.md V1.0 对应的响应体 + `AppState`）、`dom.ts`（`byId/qs/qsa/closest`）、`editor/types.ts`（`Pos/Selection/Token/Tx/…`）。
+5. 严格度：本轮只要求 S0 零错误（与迁移前 `strictNullChecks` 一致）；S1（`noImplicitAny`）列为后续可选。
+
+**顺带修掉的真实缺陷**：`code-editor.ts` 的 `afterInput` 里 `after.ch` 恒为 `undefined`（`getCaret()` 返回 `{line, offset}`，没有 `ch`），导致输入后撤销的光标落点算成 `NaN`。迁 TS 时被类型检查逼出来，已改为 `after.offset`。
+
+**后果**：正面——前端真 `.ts` 源码、类型与 Go/API 对齐、编辑器内核与 UI 的错误网更密。负面——失去「改完刷新即见」的零构建便利（改用 `tsc -w`），`dist/` 成为必需中间产物；S1 严格档仍待开。

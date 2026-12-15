@@ -172,6 +172,16 @@ fixture 必须脱敏（见 `TECH-STACK.md` §7）。禁止把真实会话文件�
 4. 错误码只能从 `API.md` 表里取，新增必须先改文档。
 5. 面向用户的文案不进 core，core 只返回码；文案在 cli / ui 层。
 
+### 4.2.1 前端（TypeScript，ADR-031）
+
+| 项 | 约定 |
+| --- | --- |
+| 源码 | `apps/ui/js/**/*.ts`；不再有 `.js` 源码 |
+| 产出 | `npm run build:ui` → `apps/ui/dist/`（gitignore，禁止手改） |
+| 类型检查 | `tsconfig.ui.json`：`strictNullChecks` 开、`noImplicitAny` 关（S0 档）；`noEmit` 检查用 `npm run typecheck:ui` |
+| 类型来源 | `types.ts`（API.md V1.0 响应体 + `AppState`）、`dom.ts`（DOM 取用）、`editor/types.ts`（编辑器内核） |
+| 断言 | 改动编辑器纯逻辑后跑 `npm run check`（= build:ui + check-editor，138 条，导入 dist） |
+
 ### 4.3 Go（后端与桌面壳）
 
 | 项 | 约定 |

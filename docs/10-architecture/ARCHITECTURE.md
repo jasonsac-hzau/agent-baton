@@ -121,9 +121,12 @@ Wails v3 的窗口会进入「已请求关闭」状态，之后 `Show()` 不生�
 | `github.com/klauspost/compress/zstd` | dsh 多帧解压 | 纯 Go |
 | `golang.org/x/sys/windows` | 窗口枚举与前台化 | 纯 Go |
 
-前端资源通过 build tag 内嵌：`npm run build:desktop` = 复制 `apps/ui` 到
-`apps/desktop-go/internal/assets/ui`（gitignore）+ `go build -tags assets`。
-不带 tag 的 `go build` 走桩实现（页面提示「前端未打包」），保证干净克隆可直接编译。
+前端是 **`.ts` 源码**（`apps/ui/js/**/*.ts`），由 `tsc -p tsconfig.ui.json` 逐文件产出 ESM 到
+`apps/ui/dist/`（不打包）。`npm run build:desktop` = `npm run assets`（tsc → 拷
+index.html/style.css/vendor 进 dist → 整份 dist 复制到 `apps/desktop-go/internal/assets/ui`，
+gitignore）+ `go build -tags assets`。不带 tag 的 `go build` 走桩实现（页面提示「前端未打包」），
+保证干净克隆可直接编译。开发时 `npm run watch:ui` 配 `BATON_UI_DIR=apps/ui/dist`。
+详见 ADR-031。
 
 ## 8 与 V2 文档的关系
 
