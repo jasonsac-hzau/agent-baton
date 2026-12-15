@@ -8,18 +8,20 @@
  * 输入约定：decorations 已按 ch 升序、互不重叠（调用方负责，这里只做防御排序）。
  */
 
+import type { Decoration, Span, Token, TokenLine } from './types.js';
+
 /** 装饰区间规范化：丢弃非法项，排序，合并重叠（后者覆盖前者） */
-function normalizeDecorations(list) {
-  const valid = [];
+function normalizeDecorations(list: readonly Decoration[] | null | undefined): Decoration[] {
+  const valid: Decoration[] = [];
   for (const d of list ?? []) {
     if (d === null || d === undefined) continue;
     const ch = Number(d.ch);
     const len = Number(d.len);
     if (!Number.isFinite(ch) || !Number.isFinite(len) || len <= 0 || ch < 0) continue;
-    valid.push({ ch, len, cls: d.cls });
+    valid.push({ ch, len, cls: String(d.cls ?? '') });
   }
   valid.sort((a, b) => a.ch - b.ch);
-  const merged = [];
+  const merged: Decoration[] = [];
   for (const d of valid) {
     const last = merged[merged.length - 1];
     if (last !== undefined && d.ch < last.ch + last.len) {
@@ -33,14 +35,9 @@ function normalizeDecorations(list) {
   return merged;
 }
 
-/**
- * @param {{text: string, cls: string|null}[]} tokens
- * @param {{ch: number, len: number, cls: string}[]} decorations
- * @returns {{text: string, cls: string|null, deco: string|null}[]}
- */
-export function composeSpans(tokens, decorations) {
+export function composeSpans(tokens: Token[], decorations: Decoration[]): Span[] {
   const decos = normalizeDecorations(decorations);
-  const out = [];
+  const out: Span[] = [];
   let pos = 0;
   let di = 0;
 
@@ -74,6 +71,6 @@ export function composeSpans(tokens, decorations) {
 }
 
 /** 纯文本行（无 token）也走同一条路径：包一层单一 token */
-export function tokensFromPlain(line) {
+export function tokensFromPlain(line: string): TokenLine {
   return line === '' ? [] : [{ text: line, cls: null }];
 }

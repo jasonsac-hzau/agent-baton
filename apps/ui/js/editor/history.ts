@@ -15,12 +15,14 @@
  * 应用方式统一为 `lines.splice(from, inserted.length, ...removed)`。
  */
 
-export function createHistory({ limit = 200, mergeWindow = 400 } = {}) {
-  const undoStack = [];
-  const redoStack = [];
+import type { Tx } from './types.js';
+
+export function createHistory({ limit = 200, mergeWindow = 400 }: { limit?: number; mergeWindow?: number } = {}) {
+  const undoStack: Tx[] = [];
+  const redoStack: Tx[] = [];
 
   /** 连续单行输入合并：同一行、间隔小于窗口、都是单行替换 */
-  function mergeable(prev, tx) {
+  function mergeable(prev: Tx | undefined, tx: Tx): boolean {
     return (
       prev !== undefined &&
       prev.kind === 'type' &&
@@ -35,7 +37,7 @@ export function createHistory({ limit = 200, mergeWindow = 400 } = {}) {
   }
 
   return {
-    push(tx) {
+    push(tx: Tx): void {
       const prev = undoStack[undoStack.length - 1];
       if (mergeable(prev, tx)) {
         // 保留最初的 removed，只更新到最新 inserted——一次撤销退回整段输入
@@ -50,14 +52,14 @@ export function createHistory({ limit = 200, mergeWindow = 400 } = {}) {
       redoStack.length = 0;
     },
 
-    undo() {
+    undo(): Tx | null {
       const tx = undoStack.pop();
       if (tx === undefined) return null;
       redoStack.push(tx);
       return tx;
     },
 
-    redo() {
+    redo(): Tx | null {
       const tx = redoStack.pop();
       if (tx === undefined) return null;
       undoStack.push(tx);
@@ -67,7 +69,7 @@ export function createHistory({ limit = 200, mergeWindow = 400 } = {}) {
     canUndo: () => undoStack.length > 0,
     canRedo: () => redoStack.length > 0,
     depth: () => undoStack.length,
-    clear() {
+    clear(): void {
       undoStack.length = 0;
       redoStack.length = 0;
     },

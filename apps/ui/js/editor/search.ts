@@ -11,13 +11,14 @@
  * - `wholeWord` 用 `\b`，对中文不生效（`\b` 只认同 `\w`）。
  */
 
+import type { FindOptions, Match, Pos } from './types.js';
+
 const REGEX_SPECIALS = /[.*+?^${}()|[\]\\]/g;
 
 /**
- * 构造匹配器。
- * @returns {RegExp|null} 查询为空或正则非法时返回 null（面板据此显示 0/0，不崩）
+ * 构造匹配器。查询为空或正则非法时返回 null（面板据此显示 0/0，不崩）
  */
-export function buildMatcher(query, options = {}) {
+export function buildMatcher(query: string, options: FindOptions = {}): RegExp | null {
   if (typeof query !== 'string' || query === '') return null;
   const { caseSensitive = false, wholeWord = false, regex = false } = options;
   const flags = caseSensitive ? 'g' : 'gi';
@@ -32,11 +33,11 @@ export function buildMatcher(query, options = {}) {
 
 /**
  * 全文扫描。空匹配（如正则 `a*`）必须手动前移 lastIndex，否则死循环。
- * @param {number} limit 上限，防止病态正则产出百万结果把页面卡死
+ * limit 防止病态正则产出百万结果把页面卡死。
  */
-export function findMatches(lines, matcher, limit = 5000) {
+export function findMatches(lines: string[], matcher: RegExp | null, limit = 5000): Match[] {
   if (matcher === null) return [];
-  const out = [];
+  const out: Match[] = [];
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? '';
     matcher.lastIndex = 0;
@@ -55,7 +56,7 @@ export function findMatches(lines, matcher, limit = 5000) {
 }
 
 /** 找出「当前光标之后」的第一个匹配，用于 Ctrl+F 落在光标附近而不是文件头 */
-export function firstMatchAfter(matches, caret) {
+export function firstMatchAfter(matches: Match[], caret: Pos): number {
   if (matches.length === 0) return -1;
   for (let i = 0; i < matches.length; i += 1) {
     const m = matches[i];
@@ -67,9 +68,12 @@ export function firstMatchAfter(matches, caret) {
 /**
  * 全部替换。直接交给 `String.replace` 是为了让 `$1` / `$&` 这类捕获组引用
  * 正常工作——手写展开容易漏掉边界情况。
- * @returns {{ lines: string[], count: number }}
  */
-export function replaceAllMatches(lines, matcher, replacement) {
+export function replaceAllMatches(
+  lines: string[],
+  matcher: RegExp | null,
+  replacement: string,
+): { lines: string[]; count: number } {
   if (matcher === null) return { lines, count: 0 };
   let count = 0;
   const out = lines.map((line) => {
@@ -84,6 +88,6 @@ export function replaceAllMatches(lines, matcher, replacement) {
 }
 
 /** 单处替换：按模型坐标换掉，返回新行 */
-export function replaceOneMatch(line, replacement, ch, len) {
+export function replaceOneMatch(line: string, replacement: string, ch: number, len: number): string {
   return line.slice(0, ch) + replacement + line.slice(ch + len);
 }

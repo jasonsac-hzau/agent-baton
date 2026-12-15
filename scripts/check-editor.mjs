@@ -12,27 +12,27 @@ import { fileURLToPath } from 'node:url';
 import {
   comparePos, joinLines, normalizeSelection, offsetOf, posOf,
   removeSelection, sliceSelection, splitText,
-} from '../apps/ui/js/editor/model.js';
-import { createLineMap } from '../apps/ui/js/editor/linemap.js';
-import { createHistory } from '../apps/ui/js/editor/history.js';
-import { createCommands } from '../apps/ui/js/editor/commands.js';
+} from '../apps/ui/dist/editor/model.js';
+import { createLineMap } from '../apps/ui/dist/editor/linemap.js';
+import { createHistory } from '../apps/ui/dist/editor/history.js';
+import { createCommands } from '../apps/ui/dist/editor/commands.js';
 import {
   autoIndentFor, copyLinesDown, copyLinesUp, deleteLines, diffRange, indentForEnter,
   indentLines, insertLinesAt, leadingWhitespace, leftPartForEnter, moveLinesDown, moveLinesUp,
   outdentLines, PAIRS, shouldCloseQuote,
-} from '../apps/ui/js/editor/textops.js';
+} from '../apps/ui/dist/editor/textops.js';
 import {
   buildMatcher, findMatches, firstMatchAfter, replaceAllMatches, replaceOneMatch,
-} from '../apps/ui/js/editor/search.js';
-import { composeSpans, tokensFromPlain } from '../apps/ui/js/editor/spans.js';
-import { findBracketPair } from '../apps/ui/js/editor/brackets.js';
-import { specFor, toggleLineComments, UNSUPPORTED } from '../apps/ui/js/editor/comments.js';
+} from '../apps/ui/dist/editor/search.js';
+import { composeSpans, tokensFromPlain } from '../apps/ui/dist/editor/spans.js';
+import { findBracketPair } from '../apps/ui/dist/editor/brackets.js';
+import { specFor, toggleLineComments, UNSUPPORTED } from '../apps/ui/dist/editor/comments.js';
 import {
   formatLines, isTrailingProtected, normalizeFinalNewline, trailingWhitespaceStart, trimTrailingWhitespace,
-} from '../apps/ui/js/editor/format.js';
-import { displayCombo } from '../apps/ui/js/editor/commands.js';
-import { filterCommands } from '../apps/ui/js/editor/palette.js';
-import { langOf } from '../apps/ui/js/highlight.js';
+} from '../apps/ui/dist/editor/format.js';
+import { displayCombo } from '../apps/ui/dist/editor/commands.js';
+import { filterCommands } from '../apps/ui/dist/editor/palette.js';
+import { langOf } from '../apps/ui/dist/highlight.js';
 
 let passed = 0;
 let total = 0;
@@ -1092,7 +1092,7 @@ console.log(`编辑器纯逻辑检查：${passed}/${total} 项通过`);
 // 跨模块改动最容易静默出错的地方：删了/改名了一个导出，导入方在浏览器里
 // 才炸，而 Node 断言与 tsc 都看不见（apps/ui 不在 tsconfig 里）。
 // 每轮由 `npm run check` 自动跑，不必靠人工扫。
-const UI_ROOT = fileURLToPath(new URL('../apps/ui/js', import.meta.url));
+const UI_ROOT = fileURLToPath(new URL('../apps/ui/dist', import.meta.url));
 
 function listJs(dir) {
   const out = [];

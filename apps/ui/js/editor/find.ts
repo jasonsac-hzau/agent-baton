@@ -132,8 +132,7 @@ export function createFindBar(handlers) {
   btnReplace.addEventListener('click', () => handlers.onReplace?.(replaceInput.value));
   btnReplaceAll.addEventListener('click', () => handlers.onReplaceAll?.(replaceInput.value));
 
-  /** @type {Array<[HTMLButtonElement, string]>} */
-  const toggles = [
+  const toggles: Array<[HTMLButtonElement, string]> = [
     [btnCase, 'caseSensitive'],
     [btnWord, 'wholeWord'],
     [btnRegex, 'regex'],

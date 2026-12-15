@@ -118,7 +118,8 @@ func isDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-// defaultUIDir 从二进制位置反推仓库内的 apps/ui。
+// defaultUIDir 从二进制位置反推仓库内的前端产物目录（apps/ui/dist）。
+// 优先 dist（tsc 产出），其次源码目录（仅在旧布局下存在）。
 //
 // 开发态二进制在 apps/desktop-go/ 下（go run / go build），上一级就是 apps/，
 // 所以 `../ui` 成立；安装后由壳显式传 --ui-dir 或走 embed，不会用到这里。
@@ -129,11 +130,13 @@ func defaultUIDir() string {
 		candidates = append(candidates,
 			filepath.Join(dir, "ui"),
 			filepath.Join(dir, "..", "ui"),
+			filepath.Join(dir, "..", "..", "apps", "ui", "dist"),
 			filepath.Join(dir, "..", "..", "apps", "ui"),
 		)
 	}
 	if wd, err := os.Getwd(); err == nil {
 		candidates = append(candidates,
+			filepath.Join(wd, "apps", "ui", "dist"),
 			filepath.Join(wd, "apps", "ui"),
 			filepath.Join(wd, "..", "ui"),
 		)

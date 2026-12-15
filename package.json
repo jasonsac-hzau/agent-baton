@@ -10,7 +10,7 @@
   "scripts": {
     "build": "tsc -p experiments/node-legacy/tsconfig.json",
     "typecheck": "tsc -p experiments/node-legacy/tsconfig.json --noEmit",
-    "check": "node scripts/check-editor.mjs && tsc -p tsconfig.ui.json",
+    "check": "npm run build:ui && node scripts/check-editor.mjs",
     "golden": "node scripts/dump-golden.mjs",
     "build:desktop": "npm run assets && go build -C apps/desktop-go -tags assets -ldflags \"-H windowsgui -s -w\" -o ../../dist/baton.exe ./cmd/baton",
     "build:desktop-cli": "go build -C apps/desktop-go -o ../../dist/baton-cli.exe ./cmd/baton",
@@ -20,7 +20,10 @@
     "test:go": "go test -C apps/desktop-go ./...",
     "verify:go": "npm run vet:go && npm run test:go",
     "clean:legacy": "node -e \"import('node:fs').then(fs=>fs.rmSync('experiments/node-legacy/dist',{recursive:true,force:true}))\"",
-    "vet:go": "go vet -C apps/desktop-go ./..."
+    "vet:go": "go vet -C apps/desktop-go ./...",
+    "build:ui": "tsc -p tsconfig.ui.json",
+    "watch:ui": "tsc -p tsconfig.ui.json --watch --preserveWatchOutput",
+    "typecheck:ui": "tsc -p tsconfig.ui.json --noEmit"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

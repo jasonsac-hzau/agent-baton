@@ -14,7 +14,13 @@
  * 过滤：标题、id、键位都参与匹配，空查询返回全量。
  * 拆成纯函数是为了能在 Node 里断言——DOM 部分没法自动测。
  */
-export function filterCommands(items, query) {
+export interface PaletteItem {
+  id: string;
+  title: string;
+  keys: string[];
+}
+
+export function filterCommands(items: PaletteItem[], query?: string): PaletteItem[] {
   const q = String(query ?? '').trim().toLowerCase();
   if (q === '') return items;
   return items.filter((item) => {
@@ -23,10 +29,7 @@ export function filterCommands(items, query) {
   });
 }
 
-/**
- * @param {{ onRun: (id: string) => void, onClose?: () => void }} handlers
- */
-export function createPalette(handlers) {
+export function createPalette(handlers: { onRun?: (id: string) => void; onClose?: () => void }) {
   const el = document.createElement('div');
   el.className = 'cmd-palette';
   el.hidden = true;
@@ -51,8 +54,8 @@ export function createPalette(handlers) {
 
   el.append(input, list, empty);
 
-  let items = [];
-  let visible = [];
+  let items: PaletteItem[] = [];
+  let visible: PaletteItem[] = [];
   let index = 0;
 
   /** 只重绘列表，不动输入框——输入框的值是唯一真相 */
@@ -153,8 +156,7 @@ export function createPalette(handlers) {
   return {
     el,
     isOpen: () => el.hidden === false,
-    /** @param {Array<{id: string, title: string, keys: string[]}>} next */
-    open(next) {
+    open(next: PaletteItem[]) {
       items = next;
       index = 0;
       input.value = '';

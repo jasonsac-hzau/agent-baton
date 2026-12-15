@@ -1,48 +1,75 @@
 #!/usr/bin/env node
 /**
- * 把前端资源复制进 Go 包目录，供 //go:embed 打包。
+ * 前端构建 + 打包资源：把 TS 编译成 dist，再把 dist 复制进 Go 包目录供 //go:embed。
  *
- * 为什么需要这一步：go:embed 只能引用**包目录之内**的文件，不能 `embed ../../apps/ui`。
+ * 三步（缺一不可）：
+ *   1. `tsc -p tsconfig.ui.json` 把 apps/ui/js 的 .ts 产出到 apps/ui/dist（逐文件 ESM）
+ *   2. 把静态壳文件（index.html / style.css / vendor/）拷进 apps/ui/dist
+ *   3. 把 apps/ui/dist 整份复制到 apps/desktop-go/internal/assets/ui（gitignore）
  *
- * 为什么用 build tag 而不是「占位文件」：占位文件会随复制被覆盖，导致
- * `git status` 里反复出现一个变化的 index.html。改用 `-tags assets`：
- * 不带 tag 的普通 `go build` 走桩实现（空 FS，界面提示「未打包」），
- * 干净克隆可直接编译；正式打包时才要求这份复制结果存在。
- *
- * 复制目标 `apps/desktop-go/internal/assets/ui/` 被 .gitignore 忽略。
+ * 为什么需要第 3 步：go:embed 只能引用**包目录之内**的文件，不能 `embed ../../apps/ui`。
+ * 为什么用 build tag 而不是占位文件：不带 `-tags assets` 的普通 `go build` 走桩实现
+ * （界面提示「前端未打包」），干净克隆可直接编译；正式打包才要求这份复制结果存在。
  */
 import { cp, readdir, rm, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
-const SOURCE = join(ROOT, 'apps', 'ui');
+const UI = join(ROOT, 'apps', 'ui');
+const DIST = join(UI, 'dist');
 const TARGET = join(ROOT, 'apps', 'desktop-go', 'internal', 'assets', 'ui');
+const TSC = join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
 
-/** 复制目标被 .gitignore 忽略；只有 -tags assets 的构建才会嵌进二进制 */
+/** 不属于编译产物、但要随 dist 一起发布的静态文件 */
+const STATIC_FILES = ['index.html', 'style.css'];
+const STATIC_DIRS = ['vendor'];
+
+function runTypeScript() {
+  if (!existsSync(TSC)) {
+    throw new Error('找不到 TypeScript（node_modules/typescript）——先跑 npm install');
+  }
+  const result = spawnSync(process.execPath, [TSC, '-p', join(ROOT, 'tsconfig.ui.json')], {
+    cwd: ROOT,
+    stdio: 'inherit',
+  });
+  if (result.status !== 0) {
+    throw new Error(`tsc 失败（退出码 ${String(result.status)}）`);
+  }
+}
+
+async function copyStatic() {
+  for (const file of STATIC_FILES) {
+    const from = join(UI, file);
+    if (!existsSync(from)) throw new Error(`缺少静态文件：${file}`);
+    await cp(from, join(DIST, file));
+  }
+  for (const dir of STATIC_DIRS) {
+    const from = join(UI, dir);
+    if (!existsSync(from)) throw new Error(`缺少静态目录：${dir}`);
+    await cp(from, join(DIST, dir), { recursive: true });
+  }
+}
 
 async function main() {
-  if (!existsSync(SOURCE)) {
-    throw new Error(`找不到前端目录：${SOURCE}`);
+  if (!existsSync(join(UI, 'js'))) {
+    throw new Error(`找不到前端源码目录：${join(UI, 'js')}`);
   }
 
+  // 每次全量重建 dist，避免已删除的源码文件留下过期产物
+  await rm(DIST, { recursive: true, force: true });
+  runTypeScript();
+  await copyStatic();
+
   await rm(TARGET, { recursive: true, force: true });
-  await cp(SOURCE, TARGET, {
-    recursive: true,
-    filter: (src) => {
-      // 不把开发期临时物带进二进制
-      const rel = src.slice(SOURCE.length + 1);
-      if (rel.startsWith('.git')) return false;
-      if (rel.startsWith('dist')) return false;
-      return true;
-    },
-  });
+  await cp(DIST, TARGET, { recursive: true });
 
   const entries = await readdir(TARGET);
   const size = await dirSize(TARGET);
-  console.log(`前端已复制到 internal/assets/ui（${entries.length} 个顶层条目，${(size / 1024).toFixed(0)} KB）`);
+  console.log(`前端已构建并复制到 internal/assets/ui（${entries.length} 个顶层条目，${(size / 1024).toFixed(0)} KB）`);
   console.log('该目录被 .gitignore 忽略；打包时用 `go build -tags assets` 才会嵌入。');
 }
 
@@ -57,6 +84,6 @@ async function dirSize(dir) {
 }
 
 main().catch((error) => {
-  console.error(`复制前端失败：${error instanceof Error ? error.message : String(error)}`);
+  console.error(`构建前端失败：${error instanceof Error ? error.message : String(error)}`);
   process.exitCode = 1;
 });

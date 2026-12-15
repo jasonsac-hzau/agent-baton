@@ -8,9 +8,27 @@
  */
 
 const STORE_KEY = 'baton:settings:v1';
+
+/** 一项设置的描述（驱动 UI 与 CSS 变量的定义表） */
+export interface SettingItem {
+  key: string;
+  group: string;
+  label: string;
+  type: 'range' | 'select' | 'bool';
+  def: string | number | boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  cssVar?: string;
+  options?: Array<[string, string]>;
+}
+
+/** 当前值集合；值类型随 type 不同而混合，按 key 读取时由调用方约定 */
+type SettingsValues = Record<string, any>;
 const COMMON = ['editor.fontSize', 'editor.lineHeight', 'editor.fontFamily', 'chat.style'];
 
-export const SCHEMA = [
+export const SCHEMA: SettingItem[] = [
   { key: 'editor.fontSize', group: '编辑器', label: '字号', type: 'range', min: 10, max: 22, step: 1, def: 13, unit: 'px', cssVar: '--fs-editor' },
   // 0 = 自动（字号 × 1.5），与 VSCode 的 editor.lineHeight: 0 一致
   { key: 'editor.lineHeight', group: '编辑器', label: '行高（0=自动）', type: 'range', min: 0, max: 34, step: 1, def: 0, unit: 'px', cssVar: '--lh-editor' },
@@ -47,32 +65,32 @@ export const SCHEMA = [
 
 const GROUPS = ['常用', '编辑器', '聊天', '文件树', '预览', '行为'];
 
-export function byKey(key) {
+export function byKey(key: string): SettingItem | undefined {
   return SCHEMA.find((item) => item.key === key);
 }
 
-function defaults() {
-  const out = {};
+function defaults(): SettingsValues {
+  const out: SettingsValues = {};
   for (const item of SCHEMA) out[item.key] = item.def;
   return out;
 }
 
-function read() {
+function read(): SettingsValues {
   try {
-    const raw = JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}');
+    const raw: SettingsValues = JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}');
     return { ...defaults(), ...raw };
   } catch {
     return defaults();
   }
 }
 
-let values = read();
+let values: SettingsValues = read();
 
-export function get(key) {
+export function get(key: string): any {
   return values[key];
 }
 
-export function set(key, next) {
+export function set(key: string, next: unknown): unknown {
   values[key] = next;
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(values));
@@ -103,16 +121,16 @@ export function apply() {
   document.body.dataset.treeIcons = String(values['tree.icons']);
 }
 
-function label(item) {
+function label(item: SettingItem): string {
   return `${item.label}`;
 }
 
-function optionText(item, value) {
+function optionText(item: SettingItem, value: unknown): string {
   const hit = (item.options ?? []).find(([v]) => v === String(value));
   return hit === undefined ? String(value) : hit[1];
 }
 
-function makeControl(item) {
+function makeControl(item: SettingItem): HTMLElement {
   const wrap = document.createElement('div');
   wrap.className = 'set-ctl';
 
@@ -160,26 +178,28 @@ function makeControl(item) {
   return wrap;
 }
 
-let panel = null;
+let panel: HTMLElement | null = null;
 let activeGroup = '常用';
 let query = '';
 
-function matches(item) {
+function matches(item: SettingItem): boolean {
   if (query.length === 0) return true;
   const q = query.toLowerCase();
   return item.label.toLowerCase().includes(q) || item.key.toLowerCase().includes(q) || item.group.includes(q);
 }
 
-function rowsFor() {
+function rowsFor(): SettingItem[] {
   if (query.length > 0) return SCHEMA.filter(matches);
   if (activeGroup === '常用') return SCHEMA.filter((item) => COMMON.includes(item.key));
   return SCHEMA.filter((item) => item.group === activeGroup);
 }
 
-function renderPanel() {
+function renderPanel(): void {
   if (panel === null) return;
-  const tree = panel.querySelector('.set-tree');
-  const list = panel.querySelector('.set-list');
+  // 闭包里无法沿用外层的 null 收窄，先取到局部常量
+  const host: HTMLElement = panel;
+  const tree = host.querySelector('.set-tree') as HTMLElement;
+  const list = host.querySelector('.set-list') as HTMLElement;
 
   tree.replaceChildren();
   for (const group of GROUPS) {
@@ -190,7 +210,7 @@ function renderPanel() {
     button.addEventListener('click', () => {
       activeGroup = group;
       query = '';
-      const input = panel.querySelector('.set-search');
+      const input = host.querySelector('.set-search') as HTMLInputElement | null;
       if (input !== null) input.value = '';
       renderPanel();
     });

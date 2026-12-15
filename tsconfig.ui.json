@@ -3,10 +3,17 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "allowJs": true,
-    "checkJs": true,
-    "noEmit": true,
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "rootDir": "apps/ui/js",
+    "outDir": "apps/ui/dist",
+    "noEmit": false,
+    "declaration": false,
+    "sourceMap": false,
+    "allowJs": false,
     "strict": false,
     "noImplicitAny": false,
     "strictNullChecks": true,
@@ -14,5 +21,8 @@
     "skipLibCheck": true,
     "types": []
   },
-  "include": ["apps/ui/js/**/*.js", "apps/ui/vendor/**/*.d.ts"]
+  "include": [
+    "apps/ui/js/**/*.ts",
+    "apps/ui/vendor/**/*.d.ts"
+  ]
 }

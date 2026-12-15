@@ -13,25 +13,58 @@ import { iconEl, iconFor, mountSprite } from './icons.js';
 const ROW_H = 24;
 const OVERSCAN = 3;
 
-export function createFileTree(container, deps) {
+/** 树节点的数据层 */
+interface TreeNode {
+  path: string;
+  name: string;
+  type: 'dir' | 'file';
+  depth: number;
+  parent: TreeNode | null;
+  expanded: boolean;
+  loaded: boolean;
+  loading: boolean;
+  children: TreeNode[];
+}
+
+/** GET /fs/list 的条目 */
+interface FsEntry {
+  path: string;
+  name: string;
+  type: 'dir' | 'file';
+}
+
+interface TreeDeps {
+  fsUrl: (action: string, relativePath?: string) => string;
+  headers: () => Record<string, string>;
+  onOpen: (path: string) => Promise<boolean> | void;
+  onError?: (message: string) => void;
+}
+
+export function createFileTree(container: HTMLElement, deps: TreeDeps) {
   mountSprite();
-  const nodes = new Map(); // path -> node
-  let rows = [];
-  let selected = null;
-  let body = null;
-  let rowsEl = null;
+  const nodes = new Map<string, TreeNode>(); // path -> node
+  let rows: TreeNode[] = [];
+  let selected: string | null = null;
+  let body: HTMLElement | null = null;
+  let rowsEl: HTMLElement | null = null;
   let visible = 60;
 
-  function makeNode(path, name, type, depth, parent) {
+  function makeNode(
+    path: string,
+    name: string,
+    type: 'dir' | 'file',
+    depth: number,
+    parent: TreeNode | null,
+  ): TreeNode {
     return { path, name, type, depth, parent, expanded: false, loaded: false, loading: false, children: [] };
   }
 
   const root = makeNode('', '', 'dir', -1, null);
   nodes.set('', root);
 
-  function flatten() {
-    const out = [];
-    const walk = (node) => {
+  function flatten(): void {
+    const out: TreeNode[] = [];
+    const walk = (node: TreeNode): void => {
       for (const child of node.children) {
         out.push(child);
         if (child.type === 'dir' && child.expanded && child.loaded) walk(child);
@@ -41,7 +74,7 @@ export function createFileTree(container, deps) {
     rows = out;
   }
 
-  function rowNode(index) {
+  function rowNode(index: number): HTMLElement | null {
     const node = rows[index];
     if (node === undefined) return null;
 
@@ -70,7 +103,7 @@ export function createFileTree(container, deps) {
     return el;
   }
 
-  function render() {
+  function render(): void {
     if (body === null || rowsEl === null) return;
     const scrollTop = body.scrollTop;
     const height = body.clientHeight || 400;
@@ -88,15 +121,15 @@ export function createFileTree(container, deps) {
     rowsEl.replaceChildren(frag);
   }
 
-  async function loadDir(node) {
+  async function loadDir(node: TreeNode): Promise<void> {
     if (node.loaded || node.loading) return;
     node.loading = true;
     render();
     try {
       const res = await fetch(deps.fsUrl('list', node.path), { headers: deps.headers() });
-      const data = await res.json().catch(() => null);
+      const data: any = await res.json().catch(() => null);
       if (!res.ok || data?.ok !== true) throw new Error(data?.error?.message ?? `HTTP ${res.status}`);
-      node.children = (data.entries ?? []).map((entry) =>
+      node.children = ((data.entries ?? []) as FsEntry[]).map((entry: FsEntry) =>
         makeNode(entry.path, entry.name, entry.type, node.depth + 1, node),
       );
       for (const child of node.children) nodes.set(child.path, child);
@@ -112,7 +145,7 @@ export function createFileTree(container, deps) {
     }
   }
 
-  async function activate(node) {
+  async function activate(node: TreeNode): Promise<void> {
     if (node.type === 'dir') {
       node.expanded = !node.expanded;
       if (node.expanded && !node.loaded) await loadDir(node);
@@ -125,7 +158,7 @@ export function createFileTree(container, deps) {
     await deps.onOpen(node.path);
   }
 
-  function build() {
+  function build(): void {
     container.replaceChildren();
 
     const head = document.createElement('div');
@@ -151,12 +184,12 @@ export function createFileTree(container, deps) {
     container.append(head, body);
   }
 
-  async function reset() {
+  async function reset(): Promise<void> {
     // 「刷新」必须重读全部目录，但要保住用户的展开状态：
     // 先记下展开过的目录路径，清空重建后再逐个展开。老实现直接清空子树，
     // 结果是一刷新所有目录都收起，用户得重新点一遍。
-    const openPaths = [];
-    const collect = (node) => {
+    const openPaths: string[] = [];
+    const collect = (node: TreeNode): void => {
       for (const child of node.children) {
         if (child.type === 'dir' && child.expanded) openPaths.push(child.path);
         collect(child);
@@ -193,7 +226,7 @@ export function createFileTree(container, deps) {
 
   return {
     reload: reset,
-    select: (path) => {
+    select: (path: string): void => {
       selected = path;
       render();
     },

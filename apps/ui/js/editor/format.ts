@@ -17,10 +17,43 @@
  * Prism 的类名是 `template-string` 这种带连字符的，所以按「段」匹配而不是全等：
  * string / template-string / regex / char / attr-value / url 都算内容。
  */
+import type { TokenLine } from './types.js';
+
 const PROTECTED_TOKEN = /(?:^|-)(?:string|regex|char|template|attr-value|url)$/;
 
+/** trimTrailingWhitespace 的返回值 */
+export interface TrimResult {
+  lines: string[];
+  changed: boolean;
+  trimmed: number;
+  skipped: number[];
+}
+
+/** normalizeFinalNewline 的返回值 */
+export interface NewlineResult {
+  lines: string[];
+  changed: boolean;
+  removedBlankLines: number;
+  added: boolean;
+}
+
+/** formatLines 的报告 */
+export interface FormatReport {
+  trimmedLines: number;
+  skippedLines: number[];
+  finalNewlineAdded: boolean;
+  removedBlankLines: number;
+}
+
+/** formatLines 的选项 */
+export interface FormatOptions {
+  trimTrailing?: boolean;
+  finalNewline?: boolean;
+  tokens?: TokenLine[] | null;
+}
+
 /** 行尾空白的起点；没有行尾空白时返回 -1 */
-export function trailingWhitespaceStart(line) {
+export function trailingWhitespaceStart(line: string): number {
   let i = line.length;
   while (i > 0) {
     const ch = line[i - 1];
@@ -34,7 +67,7 @@ export function trailingWhitespaceStart(line) {
  * 从 `from` 开始的行尾空白是否落在受保护的 token 里。
  * 判定用「token 覆盖 from 这个位置」：只要空白的第一格属于字符串，整段都不动。
  */
-export function isTrailingProtected(lineTokens, from) {
+export function isTrailingProtected(lineTokens: TokenLine | null | undefined, from: number): boolean {
   if (!Array.isArray(lineTokens)) return false;
   let ch = 0;
   for (const token of lineTokens) {
@@ -50,12 +83,11 @@ export function isTrailingProtected(lineTokens, from) {
 
 /**
  * 去尾空白。跳过受保护的行，跳过的行号放进 `skipped` 供状态栏提示。
- * @returns {{lines: string[], changed: boolean, trimmed: number, skipped: number[]}}
  */
-export function trimTrailingWhitespace(lines, tokens = null) {
-  const out = [];
+export function trimTrailingWhitespace(lines: string[], tokens: TokenLine[] | null = null): TrimResult {
+  const out: string[] = [];
   let trimmed = 0;
-  const skipped = [];
+  const skipped: number[] = [];
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? '';
     const from = trailingWhitespaceStart(line);
@@ -78,7 +110,7 @@ export function trimTrailingWhitespace(lines, tokens = null) {
  * 末行换行：文件以恰好一个换行结尾，且不留多余尾部空行。
  * 空文件保持空（不凭空写一个换行进去，那会让 0 字节文件变成 1 字节）。
  */
-export function normalizeFinalNewline(lines) {
+export function normalizeFinalNewline(lines: string[]): NewlineResult {
   if (lines.length === 1 && (lines[0] ?? '') === '') {
     return { lines, changed: false, removedBlankLines: 0, added: false };
   }
@@ -97,11 +129,13 @@ export function normalizeFinalNewline(lines) {
  * 一次格式化：两步串行，返回新数组与人类可读的报告。
  * `options.tokens` 必须与 `lines` 等长（有折叠时也按文档行给，不是视觉行）。
  */
-export function formatLines(lines, options = {}) {
+export function formatLines(
+  lines: string[],
+  options: FormatOptions = {},
+): { lines: string[]; changed: boolean; report: FormatReport } {
   const { trimTrailing = true, finalNewline = true, tokens = null } = options;
   let current = lines;
-  /** @type {{ trimmedLines: number, skippedLines: number[], finalNewlineAdded: boolean, removedBlankLines: number }} */
-  const report = {
+  const report: FormatReport = {
     trimmedLines: 0,
     skippedLines: [],
     finalNewlineAdded: false,

@@ -22,3 +22,6 @@ apps/desktop-go/internal/assets/ui/
 
 # Node 版（已退役，作为 golden 生成器与 ACP 参考保留）
 experiments/node-legacy/dist/
+
+# TypeScript 增量构建缓存
+*.tsbuildinfo

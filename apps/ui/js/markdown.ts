@@ -22,9 +22,9 @@ const TABLE_SEP = /^\s*\|?\s*:?-{2,}[-\s:|]*$/u;
 const PLACEHOLDER = /\u0000(\d+)\u0000/gu;
 
 /** 行内标记。入参必须是已转义文本。 */
-function inline(text) {
-  const codes = [];
-  let out = text.replace(/`([^`\n]+)`/gu, (_match, code) => {
+function inline(text: string): string {
+  const codes: string[] = [];
+  let out = text.replace(/`([^`\n]+)`/gu, (_match: string, code: string) => {
     codes.push(code);
     return `\u0000${codes.length - 1}\u0000`;
   });
@@ -33,15 +33,15 @@ function inline(text) {
   // 斜体：两侧不能紧邻 * 或字母数字，避免把 a*b*c 误判
   out = out.replace(/(^|[^*\w])\*([^*\n]+)\*(?!\*)/gu, '$1<em>$2</em>');
   out = out.replace(/~~([^~\n]+)~~/gu, '<del>$1</del>');
-  out = out.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/gu, (match, label, url) => {
+  out = out.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/gu, (match: string, label: string, url: string) => {
     if (!SAFE_URL.test(url)) return match;
     return `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
   });
 
-  return out.replace(PLACEHOLDER, (_match, index) => `<code>${codes[Number(index)]}</code>`);
+  return out.replace(PLACEHOLDER, (_match: string, index: string) => `<code>${codes[Number(index)]}</code>`);
 }
 
-function isBlockStart(line) {
+function isBlockStart(line: string): boolean {
   return (
     FENCE.test(line) ||
     HEADING.test(line) ||
@@ -52,18 +52,18 @@ function isBlockStart(line) {
   );
 }
 
-function parseRow(line) {
+function parseRow(line: string): string[] {
   return line
     .trim()
     .replace(/^\||\|$/gu, '')
     .split('|')
-    .map((cell) => cell.trim());
+    .map((cell: string) => cell.trim());
 }
 
-export function renderMarkdown(source) {
+export function renderMarkdown(source: string | null | undefined): string {
   const text = String(source ?? '').replace(/\u0000/gu, '');
   const lines = text.split('\n');
-  const blocks = [];
+  const blocks: string[] = [];
   let i = 0;
 
   while (i < lines.length) {
@@ -73,7 +73,7 @@ export function renderMarkdown(source) {
     const fence = FENCE.exec(line);
     if (fence !== null) {
       const lang = fence[1];
-      const buffer = [];
+      const buffer: string[] = [];
       i += 1;
       while (i < lines.length && !FENCE_END.test(lines[i])) {
         buffer.push(lines[i]);
@@ -100,7 +100,7 @@ export function renderMarkdown(source) {
     }
 
     if (QUOTE.test(line)) {
-      const buffer = [];
+      const buffer: string[] = [];
       while (i < lines.length && QUOTE.test(lines[i])) {
         buffer.push(lines[i].replace(QUOTE, ''));
         i += 1;
@@ -113,7 +113,7 @@ export function renderMarkdown(source) {
     if (line.includes('|') && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1])) {
       const head = parseRow(line);
       i += 2;
-      const rows = [];
+      const rows: string[][] = [];
       while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
         rows.push(parseRow(lines[i]));
         i += 1;
@@ -129,7 +129,7 @@ export function renderMarkdown(source) {
     }
 
     if (UL.test(line)) {
-      const items = [];
+      const items: string[] = [];
       while (i < lines.length && UL.test(lines[i])) {
         items.push(lines[i].replace(UL, ''));
         i += 1;
@@ -139,7 +139,7 @@ export function renderMarkdown(source) {
     }
 
     if (OL.test(line)) {
-      const items = [];
+      const items: string[] = [];
       while (i < lines.length && OL.test(lines[i])) {
         items.push(lines[i].replace(OL, ''));
         i += 1;

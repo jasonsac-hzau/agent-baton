@@ -55,29 +55,50 @@ export function displayCombo(combo) {
     .join('+');
 }
 
+interface CommandSpec {
+  id: string;
+  run: (ctx?: unknown) => void;
+  when?: string;
+  title?: string;
+  hidden?: boolean;
+}
+
+interface Binding {
+  key: string;
+  ctrl: boolean;
+  shift: boolean;
+  alt: boolean;
+  id: string;
+  combo: string;
+}
+
+interface CommandListItem {
+  id: string;
+  title: string;
+  keys: string[];
+}
+
 export function createCommands() {
-  const specs = new Map();
-  const bindings = [];
+  const specs = new Map<string, CommandSpec>();
+  const bindings: Binding[] = [];
 
   const api = {
     /**
-     * @param {string} id
-     * @param {{ run: Function, when?: string, title?: string, hidden?: boolean }} spec
-     *   title 是命令面板里的可读名；hidden 表示不进面板（例如面板自己）
+     * title 是命令面板里的可读名；hidden 表示不进面板（例如面板自己）
      */
-    register(id, spec) {
+    register(id: string, spec: Omit<CommandSpec, 'id'>) {
       specs.set(id, { ...spec, id });
       return api;
     },
     /** 绑定键位；同一命令可绑多个键 */
-    bind(combo, id) {
+    bind(combo: string, id: string) {
       bindings.push({ ...parseCombo(combo), id, combo });
       return api;
     },
-    ids: () => [...specs.keys()],
+    ids: (): string[] => [...specs.keys()],
 
     /** 某个命令的所有键位（已格式化），面板右侧那一列 */
-    keysFor(id) {
+    keysFor(id: string): string[] {
       return bindings.filter((b) => b.id === id).map((b) => displayCombo(b.combo));
     },
 
@@ -85,7 +106,7 @@ export function createCommands() {
      * 命令面板的数据源：按注册顺序，过滤掉 hidden 与 when 不匹配的。
      * `when` 为 undefined 表示任何上下文都能跑。
      */
-    list(ctx) {
+    list(ctx?: { when?: string }): CommandListItem[] {
       const when = ctx?.when;
       return [...specs.values()]
         .filter((spec) => spec.hidden !== true)
@@ -97,7 +118,7 @@ export function createCommands() {
         }));
     },
 
-    run(id, ctx) {
+    run(id: string, ctx?: { when?: string }): boolean {
       const spec = specs.get(id);
       if (spec === undefined) return false;
       if (spec.when !== undefined && ctx?.when !== spec.when) return false;
@@ -111,7 +132,7 @@ export function createCommands() {
      * 若走 run() 则面板里点什么都静默无效。守卫是给键盘分发用的，
      * 面板本身就是「用户显式选了一个命令」，不需要再判上下文。
      */
-    execute(id) {
+    execute(id: string): boolean {
       const spec = specs.get(id);
       if (spec === undefined) return false;
       spec.run();
@@ -122,7 +143,7 @@ export function createCommands() {
      * 按事件查键位并执行。
      * @returns {boolean} true 表示已处理，调用方应 preventDefault
      */
-    handle(event, ctx) {
+    handle(event: KeyboardEvent, ctx?: { when?: string }): boolean {
       // 合成事件（CDP/自动化注入）可能不带 altKey/shiftKey，undefined 会让
       // `false !== undefined` 判为不匹配——必须强制布尔化
       const ctrl = !!(event.ctrlKey || event.metaKey);

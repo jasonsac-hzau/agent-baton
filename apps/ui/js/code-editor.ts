@@ -33,6 +33,8 @@ import { createFindBar } from './editor/find.js';
 import { createPalette } from './editor/palette.js';
 import { formatLines } from './editor/format.js';
 import { composeSpans, tokensFromPlain } from './editor/spans.js';
+import type { Caret, Decoration, Match, Pos, Selection, Token, TokenLine, Tx } from './editor/types.js';
+import type { FormatReport } from './editor/format.js';
 import { findBracketPair } from './editor/brackets.js';
 import { specFor, toggleLineComments } from './editor/comments.js';
 
@@ -43,12 +45,8 @@ function esc(text) {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
-/**
- * @typedef {{ text: string, cls: string | null }} Token
- */
-
 /** Prism 解析 → 扁平 token 流（跨行结构在这一步已经解析完，是唯一正确的入口） */
-function parseFlat(text, lang) {
+function parseFlat(text: string, lang: string | null): Token[] | null {
   const prism = window.Prism;
   if (prism === undefined || lang === null || lang === undefined) return null;
   const grammar = prism.languages[lang];
@@ -61,20 +59,14 @@ function parseFlat(text, lang) {
     return null;
   }
 
-  /** @type {Token[]} */
-  const flat = [];
-  /**
-   * @param {unknown[]} nodes
-   * @param {string | null} cls
-   * @returns {void}
-   */
-  function walk(nodes, cls) {
+  const flat: Token[] = [];
+  function walk(nodes: unknown[], cls: string | null): void {
     for (const node of nodes) {
       if (typeof node === 'string') {
         flat.push({ text: node, cls });
         continue;
       }
-      const piece = /** @type {{ content?: unknown, type?: string }} */ (node);
+      const piece = node as { content?: unknown; type?: string };
       if (Array.isArray(piece.content)) walk(piece.content, piece.type ?? null);
       else flat.push({ text: String(piece.content), cls: piece.type ?? null });
     }
@@ -83,14 +75,9 @@ function parseFlat(text, lang) {
   return flat;
 }
 
-/**
- * 扁平 token 流 → 按行切分
- * @param {Token[]} flat
- * @returns {Token[][]}
- */
-function splitLines(flat) {
-  /** @type {Token[][]} */
-  const out = [[]];
+/** 扁平 token 流 → 按行切分 */
+function splitLines(flat: Token[]): TokenLine[] {
+  const out: TokenLine[] = [[]];
   for (const piece of flat) {
     const parts = piece.text.split('\n');
     for (let i = 0; i < parts.length; i += 1) {
@@ -103,19 +90,28 @@ function splitLines(flat) {
 }
 
 /** 全文解析（打开文件时一次） */
-function parseTokens(text, lang) {
+function parseTokens(text: string, lang: string | null): TokenLine[] | null {
   const flat = parseFlat(text, lang);
   return flat === null ? null : splitLines(flat);
 }
 
-export function createCodeEditor(options) {
+export interface CodeEditorOptions {
+  text: string;
+  /** null 表示纯文本（不高亮） */
+  lang: string | null;
+  onChange: (text: string) => void;
+  /** 一次性状态提示（格式化结果等） */
+  onStatus?: (text: string) => void;
+}
+
+export function createCodeEditor(options: CodeEditorOptions) {
   const { lang, onChange, onStatus } = options;
   // 模型里绝不能留 \r：渲染后 \r 被浏览器吃掉，输入时 textContent 变 \n，
   // 与模型不等 → 误触发「拆行」兜底 → 每敲一键多一个空行。
   // eol 由 setText 重算（409 覆盖可能换成另一种换行），所以是 let。
   let { eol, lines } = splitText(options.text);
   const map = createLineMap(lines.length);
-  let tokens = null;
+  let tokens: TokenLine[] | null = null;
   let composing = false;
   let lineH = 20;
   // 视口高度缓存：滚动时每帧读 clientHeight 会强制布局，改为 resize 时更新
@@ -130,13 +126,13 @@ export function createCodeEditor(options) {
   const history = createHistory();
   const lenOf = (index) => (lines[index] ?? '').length;
   /** 待重绘的行（输入后只重绘这些，避免整窗重建打断输入） */
-  const dirtyLines = new Set();
+  const dirtyLines = new Set<number>();
   /**
    * 用「旧 token」渲染过的行。token 是按行号索引的，splice 之后（撤销、删行、
    * 回车、粘贴）索引整体错位，而重解析要等 150ms 防抖；这段窗口里必须记下来，
    * 否则那几行会一直显示旧内容直到下次滚动。
    */
-  const staleLines = new Set();
+  const staleLines = new Set<number>();
 
   /**
    * Tab 宽度读 CSS 变量——设置面板改的就是它，与渲染用的 tab-size 同源。
@@ -154,23 +150,23 @@ export function createCodeEditor(options) {
    * 只在用户操作结束时更新（mouseup / keyup / 程序化设置），不在 render 里更新——
    * 否则重建后读到的 collapsed 光标会把跨窗选区覆盖掉。
    */
-  let selModel = null;
+  let selModel: Selection | null = null;
 
   // ── 查找状态 ──
   let findQuery = '';
-  let findMatcher = null;
-  let findResults = [];
+  let findMatcher: RegExp | null = null;
+  let findResults: Match[] = [];
   let findIndex = -1;
   /** 命中的文档行，render 时给行加背景（当前匹配另有选区高亮） */
-  const findLines = new Set();
+  const findLines = new Set<number>();
 
   // ── 折叠状态 ──
   /** 折叠起始行（render 时给这些行加折叠标记） */
-  let foldHeads = new Set();
+  let foldHeads = new Set<number>();
 
   // ── 括号高亮 / 当前行 ──
   /** 光标处括号的配对结果；null 表示光标不在括号旁或配不上 */
-  let bracketPair = null;
+  let bracketPair: { open: Pos; close: Pos } | null = null;
   /** 光标所在文档行（-1 表示没有光标），render 时用来加当前行背景 */
   let caretLine = -1;
 
@@ -286,14 +282,14 @@ export function createCodeEditor(options) {
    * token 覆盖的字符数是否与该行内容等长。
    * 不等就意味着 tokens 是 splice 之后的旧值（行号错位或整组为空），不能用来渲染。
    */
-  function tokensCover(toks, raw) {
+  function tokensCover(toks: TokenLine | undefined | null, raw: string): boolean {
     if (!Array.isArray(toks)) return false;
     let covered = 0;
     for (const token of toks) covered += typeof token?.text === 'string' ? token.text.length : 0;
     return covered === raw.length;
   }
 
-  function lineHtml(index, decorations = []) {
+  function lineHtml(index: number, decorations: Decoration[] = []): string {
     const raw = lines[index] ?? '';
     const toks = tokens?.[index];
     // 必须校验 token 与内容等长：splice 之后（回车合并、删行、撤销）索引会整体错位，
@@ -301,7 +297,7 @@ export function createCodeEditor(options) {
     // 实测：回车后在下一行行首按 Backspace 合并，屏幕只剩前一段内容（P9 抓到）
     const fresh = tokens === null ? false : tokensCover(toks, raw);
     if (tokens !== null && !fresh) staleLines.add(index);
-    const base = tokens === null || !fresh ? tokensFromPlain(raw) : toks;
+    const base: TokenLine = tokens === null || !fresh ? tokensFromPlain(raw) : (toks ?? []);
     if (base.length === 0) return '&nbsp;';
 
     const spans = decorations.length === 0
@@ -311,7 +307,7 @@ export function createCodeEditor(options) {
 
     let out = '';
     for (const span of spans) {
-      const classes = [];
+      const classes: string[] = [];
       if (span.cls !== null && span.cls !== undefined) classes.push(`token ${span.cls}`);
       if (span.deco !== null && span.deco !== undefined) classes.push(span.deco);
       out += classes.length === 0
@@ -322,9 +318,9 @@ export function createCodeEditor(options) {
   }
 
   /** 某行要用的装饰：光标处括号配对（两端可能不同行） */
-  function decorationsFor(index) {
+  function decorationsFor(index: number): Decoration[] {
     if (bracketPair === null) return [];
-    const out = [];
+    const out: Decoration[] = [];
     if (bracketPair.open.line === index) out.push({ ch: bracketPair.open.ch, len: 1, cls: 'bracket-match' });
     if (bracketPair.close.line === index) out.push({ ch: bracketPair.close.ch, len: 1, cls: 'bracket-match' });
     return out;
@@ -405,17 +401,17 @@ export function createCodeEditor(options) {
     if (caret !== null && caret.line === index) setCaret(index, caret.offset);
   }
 
-  function getCaret() {
+  function getCaret(): Caret | null {
     const sel = window.getSelection();
     if (sel === null || sel.rangeCount === 0) return null;
     const range = sel.getRangeAt(0);
     // startContainer 可能是文本节点本身，也可能是元素；统一收窄成 Element 才能 closest/dataset
     const start = range.startContainer;
-    const node = start.nodeType === Node.TEXT_NODE ? start.parentElement : /** @type {Element} */ (start);
-    if (node === null || node === undefined) return null;
-    const lineEl = node.closest?.('.ce-line');
-    if (lineEl === null || lineEl === undefined) return null;
-    const index = Number(/** @type {HTMLElement} */ (lineEl).dataset.i);
+    const node: Element | null = start.nodeType === Node.TEXT_NODE ? start.parentElement : (start as Element);
+    if (node === null) return null;
+    const lineEl = node.closest('.ce-line') as HTMLElement | null;
+    if (lineEl === null) return null;
+    const index = Number(lineEl.dataset.i);
     if (!Number.isFinite(index)) return null;
 
     const probe = document.createRange();
@@ -424,7 +420,7 @@ export function createCodeEditor(options) {
     return { line: index, offset: probe.toString().length };
   }
 
-  function setCaret(line, offset) {
+  function setCaret(line: number, offset: number): void {
     const lineEl = linesEl.querySelector(`.ce-line[data-i="${line}"]`);
     if (lineEl === null) return;
     const max = (lines[line] ?? '').length;
@@ -432,11 +428,10 @@ export function createCodeEditor(options) {
 
     const walker = document.createTreeWalker(lineEl, NodeFilter.SHOW_TEXT);
     let acc = 0;
-    /** @type {Node | null} */
-    let node = walker.nextNode();
+    let node: Node | null = walker.nextNode();
     while (node !== null) {
       // walker 只走 SHOW_TEXT，但 nextNode() 的静态返回类型是宽 Node，取 length 前必须收窄
-      const text = /** @type {Text} */ (node);
+      const text = node as Text;
       const len = text.length;
       if (acc + len >= want) {
         const range = document.createRange();
@@ -468,11 +463,11 @@ export function createCodeEditor(options) {
    * 把 DOM 文本读回模型，并给出可入撤销栈的行级变更。
    * 不做窗口过滤：data-i 就是真实行号，DOM 里只有可视行，遍历它们即可。
    */
-  function syncFromDom() {
-    /** @type {Array<{ from: number, removed: string[], inserted: string[] }>} */
-    const edits = [];
+  function syncFromDom(): { edits: Array<{ from: number; removed: string[]; inserted: string[] }> } {
+    const edits: Array<{ from: number; removed: string[]; inserted: string[] }> = [];
     for (const node of linesEl.querySelectorAll('.ce-line')) {
-      const index = Number(/** @type {HTMLElement} */ (node).dataset.i);
+      const lineEl = node as HTMLElement;
+      const index = Number(lineEl.dataset.i);
       if (!Number.isFinite(index) || index < 0 || index >= lines.length) continue;
       // &nbsp; 只是空行占位，必须从内容里剔除，否则会混进模型和文件
       const text = node.textContent.replaceAll('\u00a0', '');
@@ -508,16 +503,18 @@ export function createCodeEditor(options) {
       for (const edit of edits) {
         // 用长度差推回编辑前光标：插入则减，删除则加（普通输入每次只 1 行）
         const delta = (edit.inserted[0] ?? '').length - (edit.removed[0] ?? '').length;
+        // getCaret 返回的是 { line, offset }：原 JS 版误写 after.ch（恒 undefined → NaN），
+        // 导致输入后撤销的光标落点丢失；迁 TS 时随之改正为 after.offset
         const caretBefore =
           after === null
             ? { line: edit.from, ch: 0 }
-            : { line: after.line, ch: Math.max(0, after.ch - delta) };
+            : { line: after.line, ch: Math.max(0, after.offset - delta) };
         history.push({
           from: edit.from,
           removed: edit.removed,
           inserted: edit.inserted,
           caretBefore,
-          caretAfter: after ?? { line: edit.from, ch: 0 },
+          caretAfter: after === null ? { line: edit.from, ch: 0 } : { line: after.line, ch: after.offset },
           kind: 'type',
           time: Date.now(),
         });
@@ -646,7 +643,7 @@ export function createCodeEditor(options) {
   }
 
   /** 用一对符号包裹选区；单行与跨行都支持（跨行改首末两行，行数不变） */
-  function wrapSelection(sel, open, close) {
+  function wrapSelection(sel: Selection, open: string, close: string): void {
     const n = normalizeSelection(sel);
     const from = n.anchor.line;
     const to = n.head.line;
@@ -676,7 +673,7 @@ export function createCodeEditor(options) {
   // ── 撤销 / 重做 / 全选 / 剪贴板 ─────────────────────
 
   /** 应用事务：撤销写回 removed，重做写回 inserted */
-  function applyTx(tx, direction) {
+  function applyTx(tx: Tx, direction: 'undo' | 'redo'): void {
     const back = direction === 'undo' ? tx.removed : tx.inserted;
     const take = direction === 'undo' ? tx.inserted.length : tx.removed.length;
     spliceLines(tx.from, take, back);
@@ -684,10 +681,12 @@ export function createCodeEditor(options) {
     // 不在这里重解析的话，还原出来的行拿到的是一组空 token（颜色全丢，
     // 且 lineHtml 要靠兜底才不至于渲染成空白）。行操作路径同理（applyLineOp）。
     reparse();
-    const caret = direction === 'undo' ? tx.caretBefore : tx.caretAfter;
+    // 三种历史形状里只有 Pos（带 ch）能落到具体列；其余形状按原行为不落位
+    const raw = direction === 'undo' ? tx.caretBefore : tx.caretAfter;
+    const caret = raw !== null && raw !== undefined && 'ch' in raw ? (raw as Pos) : null;
     commit(true);
     selModel = null;
-    if (caret !== null && caret !== undefined) {
+    if (caret !== null) {
       if (!isLineInWindow(caret.line)) scrollToLine(caret.line);
       setCaret(caret.line, Math.min(caret.ch, lenOf(caret.line)));
     }
@@ -985,7 +984,7 @@ export function createCodeEditor(options) {
     findResults = findMatches(lines, findMatcher);
     for (const m of findResults) findLines.add(m.line);
     const caret = getCaret();
-    findIndex = firstMatchAfter(findResults, caret ?? { line: 0, ch: 0 });
+    findIndex = firstMatchAfter(findResults, caret === null ? { line: 0, ch: 0 } : { line: caret.line, ch: caret.offset });
     render(true); // 重绘以给命中行加背景
     gotoMatch(findIndex);
     findBar.setCount(findIndex < 0 ? 0 : findIndex + 1, findResults.length);
@@ -1075,7 +1074,7 @@ export function createCodeEditor(options) {
    * 是旧的；用旧 token 判断「这行的行尾空格是否在字符串里」会漏判，
    * 一旦删错就是改数据。格式化是显式动作，一次全文解析（7000 行约 100ms）值得。
    */
-  function formatDocument(formatOptions) {
+  function formatDocument(formatOptions: { trimTrailing?: boolean; finalNewline?: boolean } = {}): { changed: boolean; report: FormatReport } {
     if (tokens !== null) reparse();
     const result = formatLines(lines, { tokens, ...formatOptions });
     if (!result.changed) {
@@ -1090,7 +1089,7 @@ export function createCodeEditor(options) {
     // 走 applyLineOp：差异区间 + 一个撤销事务 + 区间重解析，与行操作同一条路
     applyLineOp({ lines: result.lines, from: n.anchor.line, to: n.head.line }, 'format');
 
-    const parts = [];
+    const parts: string[] = [];
     if (result.report.trimmedLines > 0) parts.push(`去尾空格 ${result.report.trimmedLines} 行`);
     if (result.report.removedBlankLines > 0) parts.push(`去尾部空行 ${result.report.removedBlankLines} 行`);
     if (result.report.finalNewlineAdded) parts.push('补末行换行');

@@ -23,7 +23,7 @@ function domPointOf(lineEl, ch) {
   let node = walker.nextNode();
   while (node !== null) {
     // walker 只走 SHOW_TEXT，但 TS 的 nextNode() 返回宽类型 Node，这里收窄到 Text 才能取 length
-    const text = /** @type {Text} */ (node);
+    const text = node as Text;
     const len = text.length;
     if (acc + len >= ch) return { node: text, offset: Math.max(0, Math.min(ch - acc, len)) };
     acc += len;

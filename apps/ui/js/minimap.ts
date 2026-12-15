@@ -1,4 +1,5 @@
 import { escapeHtml as esc } from './contacts.js';
+import type { Message } from './types.js';
 
 /**
  * 右侧定位轨：收起时是一个点 = 一条用户消息；悬停时展开成可读的消息列表。
@@ -26,33 +27,33 @@ const NOISE = [
   'Summary of the conversation',
 ];
 
-function isUserInput(message) {
+function isUserInput(message: Message): boolean {
   if (message.role !== 'user') return false;
   const text = String(message.text ?? '').trim();
   if (text.length === 0) return false;
   return !NOISE.some((prefix) => text.startsWith(prefix));
 }
 
-function sample(list, max) {
+function sample<T>(list: T[], max: number): T[] {
   if (list.length <= max) return list;
   const step = (list.length - 1) / (max - 1);
-  const picked = [];
+  const picked: T[] = [];
   for (let i = 0; i < max; i += 1) picked.push(list[Math.round(i * step)]);
   return picked;
 }
 
-function clock(iso) {
+function clock(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-function summary(text) {
+function summary(text: string): string {
   const flat = String(text ?? '').replace(/\s+/gu, ' ').trim();
   return flat.length > PREVIEW_CHARS ? `${flat.slice(0, PREVIEW_CHARS)}…` : flat;
 }
 
-export function renderMinimap(container, messages) {
+export function renderMinimap(container: HTMLElement, messages: Message[]): void {
   const users = messages
     .map((message, index) => ({ message, index }))
     .filter((item) => isUserInput(item.message));
@@ -80,11 +81,11 @@ export function renderMinimap(container, messages) {
 }
 
 /** 当前阅读位置：收起态高亮点，展开态高亮列表项 */
-export function highlightDot(container, targetId) {
-  for (const dot of container.querySelectorAll('.dot')) {
+export function highlightDot(container: HTMLElement, targetId: string): void {
+  for (const dot of container.querySelectorAll<HTMLElement>('.dot')) {
     dot.classList.toggle('on', dot.dataset.jump === targetId);
   }
-  for (const item of container.querySelectorAll('.mm-item')) {
+  for (const item of container.querySelectorAll<HTMLElement>('.mm-item')) {
     item.classList.toggle('on', item.dataset.jump === targetId);
   }
 }

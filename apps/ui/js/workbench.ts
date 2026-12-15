@@ -11,26 +11,36 @@ import { get as getSetting, init as initSettings, set as setSetting } from './se
  */
 
 const STORE_KEY = 'baton:layout:v2';
-/** @type {Record<string, [number, number]>} 每个可拖分隔的宽度/高度区间 */
-const LIMITS = {
+
+/** 每个可拖分隔的宽度/高度区间（单位 px） */
+const LIMITS: Record<string, [number, number]> = {
   tree: [150, 420],
   preview: [240, 1600],
   contacts: [140, 320],
   term: [80, 480],
 };
-const VARS = {
+const VARS: Record<string, string> = {
   tree: '--tree-w',
   preview: '--preview-w',
   contacts: '--contacts-w',
   term: '--term-h',
 };
 
-function clamp(value, [min, max]) {
+/** 四栏布局尺寸；字符串索引给 clamp / 拖动分配按 key 访问用 */
+interface Layout {
+  tree: number;
+  preview: number;
+  contacts: number;
+  term: number;
+  [key: string]: number;
+}
+
+function clamp(value: number, [min, max]: [number, number]): number {
   return Math.min(max, Math.max(min, value));
 }
 
 /** 首次打开按窗口宽分配：先给聊天区留够 300px，剩下给预览 */
-function initialLayout() {
+function initialLayout(): Layout {
   const tree = 220;
   const contacts = 178;
   const preview = clamp(window.innerWidth - tree - contacts - 300 - 12, [240, 720]);
@@ -39,10 +49,10 @@ function initialLayout() {
 
 const DEFAULTS = initialLayout();
 
-function readLayout() {
+function readLayout(): Layout {
   try {
-    const raw = JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}');
-    const merged = { ...DEFAULTS, ...raw };
+    const raw: Partial<Layout> = JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}');
+    const merged = { ...DEFAULTS, ...raw } as Layout;
     // 窗口变小后历史布局会把聊天区挤没，按当前可用宽度重新收敛
     const budget = window.innerWidth - 24 - merged.tree - merged.contacts;
     merged.preview = clamp(merged.preview, [240, Math.max(240, budget - 280)]);
@@ -52,7 +62,7 @@ function readLayout() {
   }
 }
 
-function saveLayout(next) {
+function saveLayout(next: Layout): void {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(next));
   } catch {
@@ -63,25 +73,30 @@ function saveLayout(next) {
 const layout = readLayout();
 let lastTreeWidth = layout.tree > 0 ? layout.tree : DEFAULTS.tree;
 
-function applyLayout() {
+function applyLayout(): void {
   for (const [key, varName] of Object.entries(VARS)) {
     document.documentElement.style.setProperty(varName, `${layout[key]}px`);
   }
   const opened = layout.term > 0;
-  const splitterH = /** @type {HTMLElement | null} */ (document.querySelector('.splitter-h'));
+  const splitterH = document.querySelector('.splitter-h') as HTMLElement | null;
   const terminal = document.getElementById('terminal');
   if (splitterH !== null) splitterH.hidden = !opened;
   if (terminal !== null) terminal.hidden = !opened;
 
   // 折叠不能只靠 --tree-w:0——CSS 里 .tree 有 min-width，会把它撑回去
   const tree = document.getElementById('tree');
-  const treeSplitter = /** @type {HTMLElement | null} */ (document.querySelector('.splitter[data-split="tree"]'));
+  const treeSplitter = document.querySelector('.splitter[data-split="tree"]') as HTMLElement | null;
   const collapsed = layout.tree <= 0;
   if (tree !== null) tree.hidden = collapsed;
   if (treeSplitter !== null) treeSplitter.hidden = collapsed;
 }
 
-function drag(element, axis, onDelta, onEnd) {
+function drag(
+  element: HTMLElement,
+  axis: 'x' | 'y',
+  onDelta: (delta: number) => void,
+  onEnd?: () => void,
+): void {
   element.addEventListener('pointerdown', (event) => {
     event.preventDefault();
     element.classList.add('dragging');
@@ -107,9 +122,9 @@ function drag(element, axis, onDelta, onEnd) {
   });
 }
 
-function wireSplitters() {
-  for (const element of document.querySelectorAll('.splitter')) {
-    const key = /** @type {string | undefined} */ (/** @type {HTMLElement} */ (element).dataset.split);
+function wireSplitters(): void {
+  for (const element of document.querySelectorAll<HTMLElement>('.splitter')) {
+    const key = element.dataset.split;
     if (key === undefined || LIMITS[key] === undefined) continue;
     drag(element, 'x', (delta) => {
       layout[key] = clamp(layout[key] + delta, LIMITS[key]);
@@ -118,7 +133,7 @@ function wireSplitters() {
     });
   }
 
-  const termSplitter = /** @type {HTMLElement | null} */ (document.querySelector('.splitter-h'));
+  const termSplitter = document.querySelector('.splitter-h') as HTMLElement | null;
   if (termSplitter !== null) {
     // 向上拖 = 终端变高，所以取负
     drag(termSplitter, 'y', (delta) => {
@@ -128,13 +143,13 @@ function wireSplitters() {
   }
 }
 
-function toggleTree() {
+function toggleTree(): void {
   layout.tree = layout.tree > 0 ? 0 : lastTreeWidth;
   applyLayout();
   saveLayout(layout);
 }
 
-function headers() {
+function headers(): Record<string, string> {
   return { Authorization: `Bearer ${token()}` };
 }
 
@@ -142,7 +157,7 @@ function headers() {
  * 工作台的错误不能只写 console——页面里没人看得到，
  * 表现出来就是"文件树空白"，排查时完全不知道卡在哪。
  */
-function reportError(message) {
+function reportError(message: string): void {
   console.warn('[baton]', message);
   const preview = document.getElementById('preview');
   if (preview === null) return;
@@ -153,8 +168,8 @@ function reportError(message) {
   preview.append(note);
 }
 
-function fsUrl(action, relativePath) {
-  const wsSelect = /** @type {HTMLSelectElement | null} */ (document.querySelector('#ws'));
+function fsUrl(action: string, relativePath?: string): string {
+  const wsSelect = document.querySelector('#ws') as HTMLSelectElement | null;
   const workspace = wsSelect?.value ?? '';
   const query = new URLSearchParams();
   if (workspace.length > 0) query.set('workspace', workspace);
@@ -162,18 +177,18 @@ function fsUrl(action, relativePath) {
   return `/api/v1/fs/${action}?${query.toString()}`;
 }
 
-function boot() {
+function boot(): void {
   applyLayout();
   wireSplitters();
   initSettings();
 
-  const editor = createEditor(document.getElementById('preview'), {
+  const editor = createEditor(document.getElementById('preview') as HTMLElement, {
     fsUrl,
     headers,
     onError: reportError,
   });
 
-  const tree = createFileTree(document.getElementById('tree'), {
+  const tree = createFileTree(document.getElementById('tree') as HTMLElement, {
     fsUrl,
     headers,
     onOpen: (path) => void editor.open(path),

@@ -8,7 +8,9 @@
  * 语言名与 Prism 的 grammar 名一致（apps/ui/js/highlight.js 里同一套映射）。
  */
 
-const SPECS = {
+interface CommentSpec { line: string }
+
+const SPECS: Record<string, CommentSpec> = {
   javascript: { line: '//' },
   typescript: { line: '//' },
   jsx: { line: '//' },
@@ -50,14 +52,14 @@ const SPECS = {
 export const UNSUPPORTED = ['markup', 'css', 'sass', 'markdown'];
 
 /** 该语言的行注释前缀；没有则返回 null（css / html / markdown / 纯文本） */
-export function specFor(lang) {
+export function specFor(lang: string | null | undefined): CommentSpec | null {
   if (lang === null || lang === undefined) return null;
   const spec = SPECS[lang];
   return spec === undefined ? null : spec;
 }
 
 /** 去掉缩进后是否以该前缀开头 */
-function isCommented(line, prefix) {
+function isCommented(line: string, prefix: string): boolean {
   const body = line.trimStart();
   if (!body.startsWith(prefix)) return false;
   // `REM` 后面必须跟空白，否则 `REMOVE` 会被误判成注释
@@ -74,18 +76,22 @@ function isCommented(line, prefix) {
  * - 缩进保留：注释符插在缩进之后
  * - 不是「全部已注释」就统一加（VSCode 行为：部分注释时执行的是「全部注释」）
  *
- * @returns {{lines: string[], from: number, to: number, action: 'add'|'remove'}|null}
- *          选区没有任何非空行时返回 null
+ * 选区没有任何非空行时返回 null。
  */
 const LEADING = /^[ \t]*/u;
 
 /** 前导空白（没有则空串）。`exec` 返回 null 时给出空串，避免 `[0]` 取到 null。 */
-function leadingOf(row) {
+function leadingOf(row: string): string {
   return LEADING.exec(row)?.[0] ?? '';
 }
 
-export function toggleLineComments(lines, from, to, prefix) {
-  const targets = [];
+export function toggleLineComments(
+  lines: string[],
+  from: number,
+  to: number,
+  prefix: string,
+): { lines: string[]; from: number; to: number; action: 'add' | 'remove' } | null {
+  const targets: number[] = [];
   for (let i = from; i <= to; i += 1) {
     if ((lines[i] ?? '').trim() !== '') targets.push(i);
   }

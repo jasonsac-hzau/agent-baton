@@ -4,7 +4,9 @@
  * 每个条目只依赖四个字段：预览、时间、未读、是否在跑。
  * 未读由调用方按「上次查看时间」算好传入——这里不做存储。
  */
-export function renderContacts(container, items) {
+import type { ContactItem } from './types.js';
+
+export function renderContacts(container: HTMLElement, items: ContactItem[]): void {
   container.innerHTML = items
     .map((item) => {
       const badge = item.unread > 0
@@ -30,8 +32,10 @@ export function renderContacts(container, items) {
     .join('');
 }
 
-export function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[c]));
+const ESCAPES: Record<string, string> = {
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+};
+
+export function escapeHtml(value: unknown): string {
+  return String(value).replace(/[&<>"']/g, (c) => ESCAPES[c] ?? c);
 }

@@ -11,10 +11,12 @@
  *   toDoc(visual) = 该视觉行对应的文档行
  */
 
+import type { Fold } from './types.js';
+
 /** 排序 + 裁剪 + 合并重叠。区间语义：start 行可见，start+1..end 隐藏 */
-function normalizeFolds(list, count) {
+function normalizeFolds(list: readonly Fold[] | null | undefined, count: number): Fold[] {
   const limit = Math.max(0, count);
-  const valid = [];
+  const valid: Fold[] = [];
   for (const raw of list ?? []) {
     if (raw === null || raw === undefined) continue;
     const start = Math.max(0, Math.min(Number(raw.start) || 0, limit - 1));
@@ -22,7 +24,7 @@ function normalizeFolds(list, count) {
     if (end > start) valid.push({ start, end });
   }
   valid.sort((a, b) => a.start - b.start || a.end - b.end);
-  const merged = [];
+  const merged: Fold[] = [];
   for (const f of valid) {
     const last = merged[merged.length - 1];
     // 起点落在已有区间内（含起点相同）就合并——否则两个折叠会互相吞行
@@ -35,16 +37,16 @@ function normalizeFolds(list, count) {
   return merged;
 }
 
-export function createLineMap(total, initialFolds = []) {
+export function createLineMap(total: number, initialFolds: readonly Fold[] = []) {
   let count = Math.max(0, total);
-  let folds = normalizeFolds(initialFolds, count);
+  let folds: Fold[] = normalizeFolds(initialFolds, count);
   let visualCount = count;
-  let vToD = [];
-  let dToV = [];
+  let vToD: number[] = [];
+  let dToV: number[] = [];
 
   function rebuild() {
-    const mapV = [];
-    const mapD = new Array(count);
+    const mapV: number[] = [];
+    const mapD: number[] = new Array(count);
     let visual = 0;
     let i = 0;
     let fi = 0;
@@ -68,11 +70,11 @@ export function createLineMap(total, initialFolds = []) {
 
   rebuild();
 
-  function clamp(value) {
+  function clamp(value: number): number {
     return Math.max(0, Math.min(value, count - 1));
   }
 
-  function toVisual(docLine) {
+  function toVisual(docLine: number): number {
     if (count === 0) return 0;
     return dToV[clamp(docLine)] ?? 0;
   }
@@ -87,7 +89,7 @@ export function createLineMap(total, initialFolds = []) {
       return count;
     },
     /** 行数变化（spliceLines 后调用）：折叠区间裁剪到新范围再重建 */
-    resize(nextTotal) {
+    resize(nextTotal: number): void {
       count = Math.max(0, nextTotal);
       folds = normalizeFolds(folds, count);
       rebuild();
@@ -95,26 +97,26 @@ export function createLineMap(total, initialFolds = []) {
     /** 文档行 → 视觉行（折叠内的行返回所属折叠起始行的视觉位置） */
     toVisual,
     /** 视觉行 → 文档行 */
-    toDoc(visualLine) {
+    toDoc(visualLine: number): number {
       if (count === 0) return 0;
       const v = Math.max(0, Math.min(visualLine, vToD.length - 1));
       return vToD[v] ?? 0;
     },
     /** 是否恒等（无折叠）。调试与断言用 */
-    isIdentity() {
+    isIdentity(): boolean {
       return visualCount === count;
     },
     /** 设置折叠区间（会排序、裁剪、合并重叠） */
-    setFolds(list) {
+    setFolds(list: readonly Fold[]): void {
       folds = normalizeFolds(list, count);
       rebuild();
     },
     /** 当前折叠区间（渲染折叠标记、判断某行是否为折叠头时用） */
-    getFolds() {
+    getFolds(): Fold[] {
       return folds.map((f) => ({ ...f }));
     },
     /** 该文档行之前有几个可见行（不含自身） */
-    hiddenBefore(docLine) {
+    hiddenBefore(docLine: number): number {
       return clamp(docLine) - toVisual(docLine);
     },
   };

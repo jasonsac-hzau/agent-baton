@@ -9,15 +9,19 @@
  * 才有一个 `{`），没有预算就是每次光标移动都全文件扫一遍。
  */
 
-const OPEN = { '(': ')', '[': ']', '{': '}' };
-const CLOSE = { ')': '(', ']': '[', '}': '{' };
+import type { Pos, TokenLine } from './types.js';
+
+const OPEN: Record<string, string> = { '(': ')', '[': ']', '{': '}' };
+const CLOSE: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+
+type Range = { start: number; end: number };
 
 const IGNORE_CLS = /string|comment|regex|char|template|attr-value|doctype/;
 
 /** 一行里被字符串/注释覆盖的字符区间 */
-function ignoredRanges(lineTokens) {
+function ignoredRanges(lineTokens: TokenLine | null | undefined): Range[] {
   if (lineTokens === null || lineTokens === undefined || lineTokens.length === 0) return [];
-  const ranges = [];
+  const ranges: Range[] = [];
   let pos = 0;
   for (const token of lineTokens) {
     const len = token.text.length;
@@ -29,7 +33,7 @@ function ignoredRanges(lineTokens) {
   return ranges;
 }
 
-function insideRanges(ranges, ch) {
+function insideRanges(ranges: Range[], ch: number): boolean {
   for (const r of ranges) {
     if (ch >= r.start && ch < r.end) return true;
   }
@@ -40,13 +44,21 @@ function insideRanges(ranges, ch) {
  * 从 from 出发按 dir 扫描，找配对的另一半。
  * openCh 是「本侧括号」，closeCh 是「要找的括号」——两个方向都靠 depth 累加判断。
  */
-function scan(lines, tokens, from, dir, openCh, closeCh, limit) {
+function scan(
+  lines: string[],
+  tokens: TokenLine[] | null,
+  from: Pos,
+  dir: number,
+  openCh: string,
+  closeCh: string,
+  limit: number,
+): Pos | null {
   let line = from.line;
   let ch = from.ch;
   let depth = 0;
   let budget = limit;
   let cachedLine = -1;
-  let cachedRanges = [];
+  let cachedRanges: Range[] = [];
 
   for (;;) {
     if (budget <= 0) return null;
@@ -85,17 +97,19 @@ function scan(lines, tokens, from, dir, openCh, closeCh, limit) {
 }
 
 /** 取某位置的字符；落在字符串/注释里则视为不存在 */
-function charAt(lines, tokens, pos) {
+function charAt(lines: string[], tokens: TokenLine[] | null, pos: Pos): string | null {
   const text = lines[pos.line] ?? '';
   if (pos.ch < 0 || pos.ch >= text.length) return null;
   if (insideRanges(ignoredRanges(tokens?.[pos.line]), pos.ch)) return null;
   return text[pos.ch];
 }
 
-/**
- * @returns {{open: {line, ch}, close: {line, ch}}|null}
- */
-export function findBracketPair(lines, tokens, caret, limit = 20000) {
+export function findBracketPair(
+  lines: string[],
+  tokens: TokenLine[] | null,
+  caret: Pos,
+  limit = 20000,
+): { open: Pos; close: Pos } | null {
   // 先看光标左侧（VSCode 顺序：靠左的括号优先），再看右侧
   const candidates = [
     { line: caret.line, ch: caret.ch - 1 },

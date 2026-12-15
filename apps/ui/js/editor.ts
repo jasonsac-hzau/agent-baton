@@ -6,7 +6,7 @@ import { get as getSetting } from './settings.js';
  * 预览与编辑器。
  *
  * 三种形态：
- * - 代码/文本 → contenteditable 内核（虚拟化 + Prism 行缓存，见 code-editor.js）
+ * - 代码/文本 → contenteditable 内核（虚拟化 + Prism 行缓存，见 code-editor.ts）
  * - Markdown  → 预览（渲染后的正文）可切到编辑
  * - 图片/PDF/音视频 → 只读预览
  *
@@ -19,32 +19,58 @@ import { createCodeEditor } from './code-editor.js';
 
 const MD_EXT = new Set(['.md', '.markdown', '.mdx']);
 
-/**
- * 编辑器头部与内核的引用袋。三种形态（代码编辑 / Markdown 预览 / 媒体预览）用到的字段不同，
- * 但每次都是「整体重建、四个字段一起赋值」，所以声明为非可选；`dom = {}` 处用 cast 断言，
- * 断言成立的理由是紧随其后的代码在同一次同步执行里就把字段填满了（没有 await 夹在中间）。
- *
- * @typedef {{
- *   dirty: HTMLElement,
- *   note: HTMLElement,
- *   save: HTMLButtonElement,
- *   codeEditor: any,
- * }} DomRefs
- */
+/** 当前打开的文件；null 表示预览区是空态/提示 */
+interface Current {
+  path: string;
+  text: string;
+  mtime: number;
+  dirty: boolean;
+  kind: 'text' | 'md';
+  mode: 'preview' | 'edit';
+  lang: string | null;
+}
 
-export function createEditor(container, deps) {
-  let current = null; // { path, text, mtime, dirty, kind:'text'|'md', mode:'preview'|'edit' }
-  /** @type {DomRefs | null} */
-  let dom = null;
-  let mediaUrl = null;
+/**
+ * 编辑器头部与内核的引用袋。三种形态（代码编辑 / Markdown 预览 / 媒体预览）用到的字段不同：
+ * `dirty` 与 `save` 每次都会有；`note`、`codeEditor` 只在代码编辑形态存在。
+ */
+interface DomRefs {
+  dirty: HTMLElement;
+  note?: HTMLElement;
+  save: HTMLButtonElement;
+  codeEditor?: ReturnType<typeof createCodeEditor>;
+}
+
+/** workbench 注入的依赖（路径生成、鉴权头、回调） */
+export interface EditorDeps {
+  fsUrl: (action: string, relativePath?: string) => string;
+  headers: () => Record<string, string>;
+  onError?: (message: string) => void;
+  onSaved?: (path: string) => void;
+  onDirtyChange?: (path: string, dirty: boolean) => void;
+  onOpen?: (path: string) => void;
+}
+
+/** GET /fs/read 的响应（image / pdf / media 分支） */
+interface MediaMeta {
+  kind: string;
+  size?: number;
+  mime?: string;
+  error?: { message?: string };
+}
+
+export function createEditor(container: HTMLElement, deps: EditorDeps) {
+  let current: Current | null = null;
+  let dom: DomRefs | null = null;
+  let mediaUrl: string | null = null;
   /** 状态提示（格式化结果等）的消失定时器，重建编辑器时必须清掉 */
   let noteTimer = 0;
 
-  function lineCount(text) {
+  function lineCount(text: string): number {
     return text.length === 0 ? 1 : text.split('\n').length;
   }
 
-  function setEmpty(text) {
+  function setEmpty(text: string): void {
     current = null;
     dom = null;
     container.replaceChildren();
@@ -54,7 +80,7 @@ export function createEditor(container, deps) {
     container.append(note);
   }
 
-  function showNote(text) {
+  function showNote(text: string): void {
     container.replaceChildren();
     const note = document.createElement('div');
     note.className = 'preview-note';
@@ -64,13 +90,13 @@ export function createEditor(container, deps) {
     dom = null;
   }
 
-  function revokeMedia() {
+  function revokeMedia(): void {
     if (mediaUrl === null) return;
     URL.revokeObjectURL(mediaUrl);
     mediaUrl = null;
   }
 
-  function makeHead(path, rightNodes) {
+  function makeHead(path: string, rightNodes: HTMLElement[]): HTMLElement {
     const head = document.createElement('div');
     head.className = 'editor-head';
     const label = document.createElement('span');
@@ -80,7 +106,7 @@ export function createEditor(container, deps) {
     return head;
   }
 
-  function makeButton(text, title, onClick) {
+  function makeButton(text: string, title: string, onClick: () => void): HTMLButtonElement {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'ghost tool';
@@ -91,7 +117,7 @@ export function createEditor(container, deps) {
   }
 
   // ── 媒体预览（M2） ──
-  async function showMedia(path, meta) {
+  async function showMedia(path: string, meta: MediaMeta): Promise<boolean> {
     revokeMedia();
     container.replaceChildren();
     current = null;
@@ -136,11 +162,7 @@ export function createEditor(container, deps) {
     return true;
   }
 
-  // ── 高亮叠层 ──
-
-  /** 两层尺寸对不上就永久关高亮——错位比没颜色更难用 */
-
-  function markDirty(next) {
+  function markDirty(next: boolean): void {
     if (current === null || dom === null) return;
     current.dirty = next;
     dom.dirty.hidden = !next;
@@ -149,7 +171,7 @@ export function createEditor(container, deps) {
   }
 
   // ── 编辑器 ──
-  function build(path, text, mtime, lang) {
+  function build(path: string, text: string, mtime: number, lang: string | null): void {
     // 旧实例必须先销毁：它持有 ResizeObserver 和 document 级 selectionchange 监听，
     // 不销毁就会随「打开过的文件数」线性累积，光标每动一次触发 N 次回调
     dom?.codeEditor?.destroy?.();
@@ -157,7 +179,7 @@ export function createEditor(container, deps) {
     // 上一个文件的提示定时器必须清掉：它会去隐藏新 dom 的 note
     window.clearTimeout(noteTimer);
     container.replaceChildren();
-    dom = /** @type {DomRefs} */ ({});
+    dom = {} as DomRefs;
 
     dom.dirty = document.createElement('span');
     dom.dirty.className = 'dirty';
@@ -182,7 +204,7 @@ export function createEditor(container, deps) {
       dom?.codeEditor?.openPalette?.();
     });
 
-    const tools = [dom.dirty, dom.note, formatBtn, paletteBtn, dom.save];
+    const tools: HTMLElement[] = [dom.dirty, dom.note, formatBtn, paletteBtn, dom.save];
     if (current !== null && current.kind === 'md') {
       tools.unshift(makeButton('预览', '切换到预览（Ctrl+E）', () => toggleMode()));
     }
@@ -197,12 +219,12 @@ export function createEditor(container, deps) {
     const editor = createCodeEditor({
       text,
       lang,
-      onChange: (next) => {
+      onChange: (next: string) => {
         if (current === null) return;
         current.text = next;
         markDirty(true);
       },
-      onStatus: (text) => setNote(text),
+      onStatus: (note: string) => setNote(note),
     });
     dom.codeEditor = editor;
 
@@ -215,22 +237,22 @@ export function createEditor(container, deps) {
     container.append(body);
   }
 
-  function setNote(text) {
+  function setNote(text: string): void {
     if (dom === null || dom.note === undefined) return;
-    dom.note.textContent = text;
-    dom.note.hidden = false;
+    const note = dom.note;
+    note.textContent = text;
+    note.hidden = false;
     window.clearTimeout(noteTimer);
     noteTimer = window.setTimeout(() => {
       if (dom?.note !== undefined) dom.note.hidden = true;
     }, 2600);
   }
 
-
   // ── Markdown 预览 ──
-  function showMarkdown(path, text, mtime) {
+  function showMarkdown(path: string, text: string, mtime: number): void {
     revokeMedia();
     container.replaceChildren();
-    dom = /** @type {DomRefs} */ ({});
+    dom = {} as DomRefs;
 
     dom.dirty = document.createElement('span');
     dom.dirty.className = 'dirty';
@@ -249,9 +271,9 @@ export function createEditor(container, deps) {
     const body = document.createElement('div');
     body.className = 'md-body';
     body.innerHTML = renderMarkdown(text);
-    // markdown.js 已把围栏块输出成 <pre class="code" data-lang>，这里回填颜色
+    // markdown.ts 已把围栏块输出成 <pre class="code" data-lang>，这里回填颜色
     for (const pre of body.querySelectorAll('pre.code[data-lang]')) {
-      const lang = /** @type {HTMLElement} */ (pre).dataset.lang;
+      const lang = (pre as HTMLElement).dataset.lang;
       const code = pre.textContent ?? '';
       if (lang && lang.length > 0) {
         pre.innerHTML = `<code>${highlightCode(lang, code)}</code>`;
@@ -260,7 +282,7 @@ export function createEditor(container, deps) {
     container.append(body);
   }
 
-  function toggleMode() {
+  function toggleMode(): boolean {
     if (current === null || current.kind !== 'md') return false;
     if (current.mode === 'preview') {
       current.mode = 'edit';
@@ -276,7 +298,7 @@ export function createEditor(container, deps) {
   }
 
   // ── 打开 / 保存 ──
-  async function open(path) {
+  async function open(path: string): Promise<boolean> {
     if (current !== null && current.dirty) {
       const keep = window.confirm(`${current.path} 有未保存的修改，确定放弃并打开新文件？`);
       if (!keep) return false;
@@ -289,7 +311,7 @@ export function createEditor(container, deps) {
     }
     if (data.kind !== 'text') {
       if (data.kind === 'image' || data.kind === 'pdf' || data.kind === 'media') {
-        return showMedia(path, data);
+        return showMedia(path, data as MediaMeta);
       }
       const label = data.kind === 'too-large' ? '文件过大（>2MB），不提供预览' : '二进制或非 UTF-8 文件，不提供预览';
       showNote(`${label} · ${Math.round((data.size ?? 0) / 1024)} KB`);
@@ -316,7 +338,7 @@ export function createEditor(container, deps) {
     return true;
   }
 
-  async function save() {
+  async function save(): Promise<boolean> {
     if (current === null || !current.dirty) return false;
     // 保存前把 DOM 的编辑同步回模型（contenteditable 分支）
     if (dom?.codeEditor !== undefined) current.text = dom.codeEditor.getText();
@@ -373,7 +395,7 @@ export function createEditor(container, deps) {
     open,
     save,
     toggleMode,
-    hasDirty: () => current !== null && current.dirty === true,
-    currentPath: () => (current === null ? null : current.path),
+    hasDirty: (): boolean => current !== null && current.dirty === true,
+    currentPath: (): string | null => (current === null ? null : current.path),
   };
 }
