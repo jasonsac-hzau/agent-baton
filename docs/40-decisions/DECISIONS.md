@@ -694,3 +694,23 @@
 **顺带修掉的真实缺陷**：`code-editor.ts` 的 `afterInput` 里 `after.ch` 恒为 `undefined`（`getCaret()` 返回 `{line, offset}`，没有 `ch`），导致输入后撤销的光标落点算成 `NaN`。迁 TS 时被类型检查逼出来，已改为 `after.offset`。
 
 **后果**：正面——前端真 `.ts` 源码、类型与 Go/API 对齐、编辑器内核与 UI 的错误网更密。负面——失去「改完刷新即见」的零构建便利（改用 `tsc -w`），`dist/` 成为必需中间产物；S1 严格档仍待开。
+
+## ADR-032 桌面端数据接口改用 Wails bindings；HTTP 只在 serve 保留
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-15 |
+| 关联 | `../../apps/desktop-go/internal/server/service.go`、`../../apps/ui/bindings/`、`../../apps/ui/js/api.ts`、`../20-spec/API.md` |
+
+**背景**：ADR-029 之后桌面端仍走「内嵌 HTTP（随机端口 + 随机 token + Bearer + Host 白名单）」。这带来一套只为本地回环存在的机制（端口、token、URL 带 token、`captureToken`/`sessionStorage`），并且前端 `types.ts` 手写的响应类型与 Go 结构体是两份需要人工同步的契约。
+
+**决策**：
+
+1. 业务逻辑抽到 `internal/server.Service`（`Messages/Timeline/Turns/Workspaces/AddWorkspace/RemoveWorkspace/SetActive/Route/RouteBacktest/Focus`），HTTP handler 与 bindings 共用同一实现。
+2. 桌面壳（`runDesktop`）**不再监听任何 TCP 端口**：`application.NewService(svc)` 注册服务，`wails3 generate bindings -b -i -d apps/ui/bindings ./...` 生成 JS 绑定；窗口 URL 为 `/`，经 Wails AssetServer 同源 `http://wails.localhost`。
+3. 静态资源与 `/api/v1/fs/*`（文件树、编辑器读写、二进制回流）由 `server.NewAssetHandler(svc, uiDir)` 提供，交 Wails AssetServer 挂载（无 token）；`/wails/runtime.js` 等由 Wails 中间件自动注入。
+4. `baton serve` 路径保留：仍是内嵌 HTTP + Bearer + Host 校验（`server.Start`），作为浏览器/脚本调试入口；前端 `api.ts` 按 `location.hostname === 'wails.localhost'` 在 bindings 与 HTTP 之间分流（bindings 用动态 `import()`，避免浏览器模式下加载 `/wails/runtime.js` 404）。
+5. 生成的 `apps/ui/bindings/` 入库（改 Go service 后重新生成）。
+
+**后果**：正面——桌面端没有监听端口与 token；前端类型来自 Go 结构体（`bindings/baton/internal/server/models.js` 的 JSDoc 类型）；`baton serve` 保持可用。负面——`apps/ui/js/types.ts` 仍保留一份手写响应类型（未切到 bindings 类型）；bindings 生成的产物需随 Go 变更重新生成。

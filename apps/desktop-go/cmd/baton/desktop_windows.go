@@ -16,13 +16,12 @@ import (
 	"baton/internal/wire"
 )
 
-// runDesktop 是桌面壳入口：先起内嵌 HTTP 服务拿到真实端口与随机 token，
-// 再让窗口指向它。
+// runDesktop 是桌面壳入口：不监听任何 TCP 端口。
 //
-// 为什么不用 Wails 自带的 asset server：前端所有请求都是 `fetch('/api/v1/...')`
-// 相对路径，走同一个 origin 就不需要 CORS，也不必给 fetch 加 token 头改写逻辑。
-// 代价是静态资源由我们自己的 handler 提供（dev 读磁盘，release 读 embed），
-// 但那份代码在 B2 就有了，且 /health 与 API 同源，调试更直观。
+// 数据接口走 Wails bindings（application.NewService 把 server.Service 的方法
+// 直接暴露给前端，经 WebView2 内部 IPC），静态资源与 /api/v1/fs/* 走 Wails
+// 的 AssetServer handler（同源 http://wails.localhost，无 token）。
+// 浏览器调试仍用 `baton serve`（那才是内嵌 HTTP + Bearer token 的路径）。
 func runDesktop() error {
 	wire.Register()
 
@@ -37,15 +36,7 @@ func runDesktop() error {
 	// 空字符串 = 用内嵌前端（单 exe 形态）；设了环境变量才读磁盘，便于改前端即时生效
 	uiDir := os.Getenv("BATON_UI_DIR")
 
-	srv, err := server.Start(server.Options{
-		Port:  0, // 系统分配：避免固定端口被占导致「窗口打开但连不上」
-		Token: os.Getenv("BATON_TOKEN"),
-		Root:  root,
-		UIDir: uiDir,
-	})
-	if err != nil {
-		return err
-	}
+	svc := server.NewService(root)
 
 	var win *application.WebviewWindow
 	// 供 SingleInstance 回调引用（回调可能在 win 赋值之后才触发）
@@ -56,6 +47,10 @@ func runDesktop() error {
 	app := application.New(application.Options{
 		Name:        "Baton",
 		Description: "多智能体控制台",
+		Services:    []application.Service{application.NewService(svc)},
+		Assets: application.AssetOptions{
+			Handler: server.NewAssetHandler(svc, uiDir),
+		},
 		Windows: application.WindowsOptions{
 			// 关掉「最后一个窗口关闭即退出」：托盘常驻是本应用的默认形态
 			DisableQuitOnLastWindowClosed: true,
@@ -82,7 +77,6 @@ func runDesktop() error {
 				}
 			},
 		},
-		OnShutdown: func() { _ = srv.Close() },
 	})
 
 	win = app.Window.NewWithOptions(application.WebviewWindowOptions{
@@ -92,7 +86,7 @@ func runDesktop() error {
 		Height:           860,
 		MinWidth:         900,
 		MinHeight:        600,
-		URL:              srv.URL,
+		URL:              "/",
 		BackgroundColour: application.RGBA{Red: 30, Green: 31, Blue: 34, Alpha: 255},
 	})
 
@@ -149,7 +143,7 @@ func runDesktop() error {
 	if uiSource == "" {
 		uiSource = "内嵌（单 exe）"
 	}
-	fmt.Printf("Baton 桌面壳已启动\n  地址：%s\n  项目：%s\n  前端：%s\n", srv.URL, root, uiSource)
+	fmt.Printf("Baton 桌面壳已启动\n  传输：Wails bindings（无端口、无 token）\n  项目：%s\n  前端：%s\n", root, uiSource)
 	return app.Run()
 }
 

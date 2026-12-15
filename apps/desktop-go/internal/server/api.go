@@ -68,14 +68,14 @@ type WorkspaceItem struct {
 	LastActiveMS int64                 `json:"lastActiveMs"`
 }
 
-type workspaceList struct {
+type WorkspaceList struct {
 	OK         bool            `json:"ok"`
 	Active     *string         `json:"active"`
 	Items      []WorkspaceItem `json:"items"`
 	Candidates []WorkspaceItem `json:"candidates"`
 }
 
-func (s *Server) workspaceList(registry workspace.Registry) workspaceList {
+func (s *Service) workspaceList(registry workspace.Registry) WorkspaceList {
 	discovered := workspace.Discover(false)
 	byKey := make(map[string]workspace.Discovered, len(discovered))
 	for _, item := range discovered {
@@ -118,7 +118,7 @@ func (s *Server) workspaceList(registry workspace.Registry) workspaceList {
 		})
 	}
 
-	return workspaceList{OK: true, Active: registry.ActivePath, Items: items, Candidates: candidates}
+	return WorkspaceList{OK: true, Active: registry.ActivePath, Items: items, Candidates: candidates}
 }
 
 const maxJSONBody = 64 * 1024

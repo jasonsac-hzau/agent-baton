@@ -3,7 +3,6 @@ package server
 import (
 	"net/http"
 	"net/url"
-	"strconv"
 
 	"baton/internal/domain"
 	"baton/internal/shared/codes"
@@ -23,7 +22,7 @@ type statsBundle struct {
 	Skip  string
 }
 
-func (s *Server) collectStats(root, agent string, limit int) statsBundle {
+func (s *Service) collectStats(root, agent string, limit int) statsBundle {
 	payload, err := s.collectTurns(root, agent, limit, "")
 	if err != nil {
 		var coded *codes.Error
@@ -63,38 +62,13 @@ func (s *Server) handleRoute(w http.ResponseWriter, r *http.Request, u *url.URL)
 		writeError(w, codes.Usage, "只支持 GET", nil)
 		return
 	}
-	root, err := s.resolveWorkspace(u)
+	task := u.Query().Get("task")
+	payload, err := s.Route(u.Query().Get("workspace"), task)
 	if err != nil {
 		writeCodedError(w, err)
 		return
 	}
-	task := u.Query().Get("task")
-
-	stats := make([]domain.AgentStats, 0, len(allAgents))
-	skipped := make([]Skipped, 0, 2)
-	for _, agent := range allAgents {
-		bundle := s.collectStats(root, agent, routeStatsLimit)
-		if bundle.Stats == nil {
-			skipped = append(skipped, Skipped{Agent: agent, Reason: bundle.Skip})
-			continue
-		}
-		stats = append(stats, *bundle.Stats)
-	}
-
-	scores := domain.ScoreAgents(stats, task)
-	var recommendation *string
-	if len(scores) > 0 {
-		top := scores[0].Agent
-		recommendation = &top
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "task": task,
-		"recommendation": recommendation,
-		"scores":         scores,
-		"skipped":        skipped,
-		"note":           "基于本地历史会话的启发式打分，样本不足时仅供参考",
-	})
+	writeJSON(w, http.StatusOK, payload)
 }
 
 type backtestAgent struct {
@@ -109,66 +83,10 @@ func (s *Server) handleRouteBacktest(w http.ResponseWriter, r *http.Request, u *
 		writeError(w, codes.Usage, "只支持 GET", nil)
 		return
 	}
-	root, err := s.resolveWorkspace(u)
+	payload, err := s.RouteBacktest(u.Query().Get("workspace"))
 	if err != nil {
 		writeCodedError(w, err)
 		return
 	}
-
-	stats := make([]domain.AgentStats, 0, len(allAgents))
-	tasksByAgent := make(map[string][]string, len(allAgents))
-	agentOrder := make([]string, 0, len(allAgents))
-	for _, agent := range allAgents {
-		bundle := s.collectStats(root, agent, backtestStatsLimit)
-		if bundle.Stats == nil {
-			continue
-		}
-		stats = append(stats, *bundle.Stats)
-		tasksByAgent[agent] = bundle.Tasks
-		agentOrder = append(agentOrder, agent)
-	}
-
-	// 只有一个候选时「命中率」恒为 1，不含任何区分度信息，必须显式拒绝给指标
-	if len(stats) < 2 {
-		agents := make([]string, 0, len(stats))
-		for _, item := range stats {
-			agents = append(agents, item.Agent)
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "evaluable": false,
-			"reason": "只有 " + strconv.Itoa(len(stats)) + " 个工具具备历史数据，无法评估区分度",
-			"agents": agents,
-		})
-		return
-	}
-
-	perAgent := make([]backtestAgent, 0, len(agentOrder))
-	total, matched := 0, 0
-	for _, agent := range agentOrder {
-		tasks := tasksByAgent[agent]
-		hit := 0
-		for _, task := range tasks {
-			scores := domain.ScoreAgents(stats, task)
-			if len(scores) > 0 && scores[0].Agent == agent {
-				hit++
-			}
-		}
-		total += len(tasks)
-		matched += hit
-		rate := 0.0
-		if len(tasks) > 0 {
-			rate = domain.Round3(float64(hit) / float64(len(tasks)))
-		}
-		perAgent = append(perAgent, backtestAgent{Agent: agent, Total: len(tasks), Matched: hit, Rate: rate})
-	}
-
-	overall := 0.0
-	if total > 0 {
-		overall = domain.Round3(float64(matched) / float64(total))
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "evaluable": true, "overall": overall, "sample": total, "perAgent": perAgent,
-		"note": "用各工具自己的历史任务文本回测同一打分器，属样本内评估，偏乐观；仅用于判断打分器是否完全失去区分度",
-	})
+	writeJSON(w, http.StatusOK, payload)
 }

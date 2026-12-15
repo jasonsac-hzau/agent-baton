@@ -26,7 +26,7 @@ const TSC = join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
 
 /** 不属于编译产物、但要随 dist 一起发布的静态文件 */
 const STATIC_FILES = ['index.html', 'style.css'];
-const STATIC_DIRS = ['vendor'];
+const STATIC_DIRS = ['vendor', 'bindings'];
 
 function runTypeScript() {
   if (!existsSync(TSC)) {

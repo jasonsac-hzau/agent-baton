@@ -5,7 +5,6 @@ import (
 	"net/url"
 
 	"baton/internal/shared/codes"
-	"baton/internal/winfocus"
 )
 
 // /api/v1/focus：把目标智能体桌面窗口切到前台。
@@ -24,26 +23,22 @@ func (s *Server) handleFocus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	agent, _ := body["agent"].(string)
-	if _, known := winfocus.Agents[agent]; !known {
-		writeError(w, codes.Usage, "不支持的目标智能体", nil)
-		return
-	}
-
-	hwnd, title, err := winfocus.Find(agent)
+	payload, err := s.Focus(agent)
 	if err != nil {
-		// 窗口没开是可预期状态，用 404 让前端能区分「没开」和「切不过去」
-		writeErrorStatus(w, http.StatusNotFound, codes.Usage, "未找到 "+agent+" 的窗口", nil)
+		var coded *codes.Error
+		if asCoded(err, &coded) {
+			if coded.Message == "不支持的目标智能体" {
+				writeError(w, coded.Code, coded.Message, nil)
+				return
+			}
+			// 窗口没开是可预期状态，用 404 让前端能区分「没开」和「切不过去」
+			writeErrorStatus(w, http.StatusNotFound, coded.Code, coded.Message, nil)
+			return
+		}
+		writeError(w, codes.Internal, err.Error(), nil)
 		return
 	}
-
-	if !winfocus.Activate(hwnd) {
-		// 切不过去不算失败：已闪动任务栏提示，把标题带回让前端告知用户
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "agent": agent, "title": title, "activated": false,
-		})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "agent": agent, "title": title, "activated": true})
+	writeJSON(w, http.StatusOK, payload)
 }
 
 // 让 url 引用不被 goimports 清掉（handleFocus 签名保持与其他 handler 一致）

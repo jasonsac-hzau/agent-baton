@@ -32,7 +32,7 @@ type LoadedEvents struct {
 // resolveWorkspace 解析 `?workspace=`；缺省走注册表 active，再退到启动目录。
 //
 // 参数给了但目录不存在时返回 400：静默回落会让用户以为在看 A，实际在看 B。
-func (s *Server) resolveWorkspace(u *url.URL) (string, error) {
+func (s *Service) resolveWorkspace(u *url.URL) (string, error) {
 	if raw := u.Query().Get("workspace"); raw != "" {
 		path := workspace.Normalize(raw)
 		if !workspace.IsDir(path) {
@@ -51,7 +51,7 @@ func (s *Server) resolveWorkspace(u *url.URL) (string, error) {
 }
 
 // collectEvents 按 agent 分派到各自的读取实现；三者都做增量，未变化时零解析。
-func (s *Server) collectEvents(root, agent string) (*LoadedEvents, error) {
+func (s *Service) collectEvents(root, agent string) (*LoadedEvents, error) {
 	switch agent {
 	case agentDatalens:
 		session := datalens.FindLatest(root, false)
@@ -143,7 +143,7 @@ type MessagesPayload struct {
 
 // collectMessages 读一次事件，投影出消息与时间线；
 // `agent=all` 为群聊，其余为单聊。
-func (s *Server) collectMessages(root, agent string, limit int, before, since string) (MessagesPayload, error) {
+func (s *Service) collectMessages(root, agent string, limit int, before, since string) (MessagesPayload, error) {
 	targets := allAgents
 	if agent != "all" {
 		targets = []string{agent}
@@ -191,7 +191,7 @@ type TimelinePayload struct {
 }
 
 // collectTimeline 三工具并行视图：单个工具读不到不报错，写入 skipped。
-func (s *Server) collectTimeline(root string, limit int) TimelinePayload {
+func (s *Service) collectTimeline(root string, limit int) TimelinePayload {
 	inputs := make([]domain.TimelineInput, 0, len(allAgents))
 	skipped := make([]Skipped, 0, 2)
 	for _, agent := range allAgents {
@@ -225,7 +225,7 @@ type TurnsPayload struct {
 }
 
 // collectTurns 按轮聚合；只有 detail 指定的那一轮保留回复全文。
-func (s *Server) collectTurns(root, agent string, limit int, detailTurnID string) (TurnsPayload, error) {
+func (s *Service) collectTurns(root, agent string, limit int, detailTurnID string) (TurnsPayload, error) {
 	loaded, err := s.collectEvents(root, agent)
 	if err != nil {
 		return TurnsPayload{}, err

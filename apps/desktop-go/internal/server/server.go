@@ -38,8 +38,9 @@ type Options struct {
 	UIDir string
 }
 
-// Server 持有运行中的服务。
+// Server 持有运行中的服务；业务体格挂在嵌入的 *Service 上（handler 直接调用）。
 type Server struct {
+	*Service
 	Port  int
 	Token string
 	URL   string
@@ -68,11 +69,12 @@ func Start(opts Options) (*Server, error) {
 	port := listener.Addr().(*net.TCPAddr).Port
 
 	s := &Server{
-		Port:  port,
-		Token: token,
-		URL:   fmt.Sprintf("http://127.0.0.1:%d/?token=%s", port, token),
-		Root:  opts.Root,
-		UIDir: opts.UIDir,
+		Service: NewService(opts.Root),
+		Port:    port,
+		Token:   token,
+		URL:     fmt.Sprintf("http://127.0.0.1:%d/?token=%s", port, token),
+		Root:    opts.Root,
+		UIDir:   opts.UIDir,
 	}
 	s.httpSrv = &http.Server{
 		Handler:           http.HandlerFunc(s.handle),

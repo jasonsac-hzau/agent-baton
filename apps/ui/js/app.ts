@@ -1,4 +1,4 @@
-import { captureToken, getJson, postJson } from './api.js';
+import { apiAddWorkspace, apiFocus, apiMessages, apiRoute, apiSetActive, apiWorkspaces, captureToken } from './api.js';
 import { escapeHtml as esc, renderContacts } from './contacts.js';
 import { renderStream } from './messages.js';
 import { highlightDot, renderMinimap } from './minimap.js';
@@ -215,9 +215,9 @@ function render(force = false): void {
 }
 
 async function loadWorkspaces(): Promise<void> {
-  const { res, data } = await getJson('/api/v1/workspaces');
-  if (!res.ok || !data) return;
-  const payload = data as WorkspacesResponse;
+  const result = await apiWorkspaces();
+  if (!result.ok || result.data === undefined) return;
+  const payload = result.data;
   state.workspaces = payload.items || [];
   state.candidates = payload.candidates || [];
   state.workspace = payload.active || state.workspace;
@@ -255,21 +255,14 @@ function mergeMessages(old: Message[], incoming: Message[]): Message[] {
 /** 带游标的请求：有 cursor 就只要新消息，返回 mode=incremental */
 async function fetchMessages(agent: string, limit: number): Promise<FetchResult> {
   const cursor = state.cursors[agent] || '';
-  const since = cursor.length > 0 ? `&since=${encodeURIComponent(cursor)}` : '';
-  const { res, data, raw } = await getJson(
-    `/api/v1/messages?agent=${agent}&limit=${limit}${wsQuery()}${since}`,
-  );
-  if (res.status === 401) return { status: 401, error: 'token 失效，请用控制台打印的完整地址重新打开' };
-  if (!res.ok) return { status: res.status, error: data?.error?.message || `请求失败（${res.status}）` };
-  if (data === null) {
-    return {
-      status: res.status,
-      error: `本地服务返回了非 JSON 响应（HTTP ${res.status}，${raw.length} 字节），页面可能没连到 sidecar。请从托盘「退出 Baton」后重新启动壳。`,
-    };
+  const result = await apiMessages(state.workspace, agent, limit, cursor);
+  if (result.status === 401) return { status: 401, error: 'token 失效，请用控制台打印的完整地址重新打开' };
+  if (!result.ok || result.data === undefined) {
+    return { status: result.status, error: result.error ?? `请求失败（${result.status}）` };
   }
-  const payload = data as MessagesResponse;
+  const payload = result.data;
   if (typeof payload.cursor === 'string' && payload.cursor.length > 0) state.cursors[agent] = payload.cursor;
-  return { status: res.status, data: payload };
+  return { status: result.status, data: payload };
 }
 
 function resetThread(): void {
@@ -334,13 +327,13 @@ function setNotice(text: string, ms = 6000): void {
 }
 
 async function adoptWorkspace(path: string): Promise<void> {
-  const { res, data } = await postJson('/api/v1/workspaces', { path });
-  if (!res.ok) {
-    state.error = data?.error?.message || `纳管失败（${res.status}）`;
+  const result = await apiAddWorkspace(path);
+  if (!result.ok || result.data === undefined) {
+    state.error = result.error || `纳管失败（${result.status}）`;
     render();
     return;
   }
-  state.workspace = data.active || path;
+  state.workspace = result.data.active || path;
   resetThread();
   state.error = '';
   state.system = [];
@@ -355,9 +348,9 @@ async function switchWorkspace(path: string): Promise<void> {
     await adoptWorkspace(path);
     return;
   }
-  const { res, data } = await postJson('/api/v1/workspaces/active', { path });
-  if (!res.ok) {
-    state.error = data?.error?.message || `切换失败（${res.status}）`;
+  const result = await apiSetActive(path);
+  if (!result.ok) {
+    state.error = result.error || `切换失败（${result.status}）`;
     render();
     return;
   }
@@ -431,16 +424,14 @@ async function sendMessage(): Promise<void> {
 
 async function showRoute(): Promise<void> {
   const task = el.msg.value.trim();
-  const { res, data } = await getJson(
-    `/api/v1/route?task=${encodeURIComponent(task)}${wsQuery()}`,
-  );
-  if (!res.ok) {
-    state.error = data?.error?.message || `推荐失败（${res.status}）`;
+  const result = await apiRoute(state.workspace, task);
+  if (!result.ok || result.data === undefined) {
+    state.error = result.error || `推荐失败（${result.status}）`;
     render();
     return;
   }
 
-  const payload = data as RouteResponse;
+  const payload = result.data;
   const lines: string[] = [];
   lines.push(payload.recommendation ? `推荐 ${payload.recommendation}` : '数据不足，暂无推荐');
   for (const score of payload.scores || []) {
@@ -457,14 +448,13 @@ async function showRoute(): Promise<void> {
 /** 双击好友：把该智能体的桌面窗口切到前台 */
 async function focusAgent(agent: string): Promise<void> {
   setNotice(`正在切换到 ${agent} 的窗口…`, 2000);
-  const { res, data } = await postJson('/api/v1/focus', { agent });
-  const payload = data as FocusResponse | null;
-  if (res.ok && payload?.ok === true) {
-    setNotice(`已切到 ${agent}${payload.title ? ` · ${payload.title}` : ''}`);
+  const result = await apiFocus(agent);
+  if (result.ok && result.data?.ok === true) {
+    setNotice(`已切到 ${agent}${result.data.title ? ` · ${result.data.title}` : ''}`);
     return;
   }
-  const message = (data as { error?: { message?: string } } | null)?.error?.message ?? `切换失败（${res.status}）`;
-  setNotice(res.status === 404 ? `${agent} 未打开：${message}` : message);
+  const message = result.error ?? `切换失败（${result.status}）`;
+  setNotice(result.status === 404 ? `${agent} 未打开：${message}` : message);
 }
 
 el.contacts.addEventListener('click', (event: MouseEvent) => {
