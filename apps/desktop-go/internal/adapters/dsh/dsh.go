@@ -66,12 +66,21 @@ type Session struct {
 
 // FindLatest 取该项目下最新的会话文件。
 func FindLatest(root string) *Session {
+	sessions := ListSessions(root)
+	if len(sessions) == 0 {
+		return nil
+	}
+	return &sessions[0]
+}
+
+// ListSessions 列出该项目下的全部会话文件，按 mtime 降序。
+func ListSessions(root string) []Session {
 	dir := filepath.Join(SessionsRoot(), EncodeProjectPath(root))
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
-	var latest *Session
+	out := make([]Session, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -81,18 +90,20 @@ func FindLatest(root string) *Session {
 		if statErr != nil {
 			continue
 		}
-		candidate := Session{
+		out = append(out, Session{
 			Path:      full,
 			SessionID: entry.Name(),
 			Size:      info.Size(),
 			MtimeMS:   info.ModTime().UnixMilli(),
-		}
-		if latest == nil || candidate.MtimeMS > latest.MtimeMS {
-			copyOf := candidate
-			latest = &copyOf
-		}
+		})
 	}
-	return latest
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].MtimeMS == out[j].MtimeMS {
+			return out[i].SessionID > out[j].SessionID
+		}
+		return out[i].MtimeMS > out[j].MtimeMS
+	})
+	return out
 }
 
 // ---------------------------------------------------------------------------

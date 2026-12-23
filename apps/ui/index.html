@@ -4,58 +4,239 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
-  <title>Baton 控制台</title>
+<title>Baton 控制台</title>
 <link rel="stylesheet" href="./style.css">
-<!-- Prism 同步加载：workbench 是动态 import，必须在它之前挂上 window.Prism -->
 <script src="./vendor/prism-1.30.js"></script>
 </head>
 <body>
-<header class="topbar">
-  <span class="brand">Baton</span>
-  <select id="ws" class="ws-select" aria-label="工作区" title="工作区"></select>
-  <button id="wsAdd" class="ghost icon" type="button" title="纳管一个新目录">+</button>
-  <span class="meta" id="meta">加载中…</span>
-  <button id="refresh" class="ghost" type="button">刷新</button>
-  <button id="settingsBtn" class="ghost icon" type="button" title="设置（Ctrl+,）">⚙</button>
-</header>
+<div class="app" id="app">
+  <!-- ==================== 左侧栏：文件树 / 消息传递 / 功能模块 ==================== -->
+  <aside class="sidebar" id="sidebar" aria-label="左侧功能与会话">
+    <div class="sidebar-inner">
+      <div class="sb-head">
+        <div class="brand">
+          <span class="brand-mark">B</span>
+          <span class="brand-name">Baton</span>
+          <span class="brand-tag">0.1</span>
+        </div>
+        <button class="icon-btn" id="collapseBtn" type="button" title="折叠侧栏（Ctrl+B）" aria-label="折叠侧栏"></button>
+      </div>
 
-<div class="wsrow" id="wsrow" hidden>
-  <input id="wsPath" type="text" placeholder="粘贴目录绝对路径，例如 C:/sac/agent-baton" spellcheck="false">
-  <button id="wsConfirm" class="ghost" type="button">纳入并切换</button>
+      <!-- 当前工作区 + 下拉切换 -->
+      <div class="ws-wrap" id="wsWrap">
+        <button class="ws-card" id="wsBtn" type="button" aria-haspopup="menu" aria-expanded="false">
+          <span class="ws-avatar" id="wsAvatar">S</span>
+          <span class="ws-info">
+            <span class="ws-name" id="wsName">sheep</span>
+            <span class="ws-path" id="wsPath">C:/sac/sac/sheep</span>
+          </span>
+          <span class="ws-chev" id="wsChev"></span>
+        </button>
+        <div class="ws-menu" id="wsMenu" role="menu" hidden></div>
+      </div>
+
+      <!-- 左侧栏主体：文件树 / 消息传递 / 功能模块 / 工作区与会话 共享同一个滚动条 -->
+      <div class="sb-scroll" id="sbScroll">
+        <div class="sb-menu" id="sbMenu">
+          <!-- 文件树：可折叠功能模块；展开后点击文件，内容显示在消息区右侧 -->
+          <section class="acc" id="treeAcc">
+            <button class="acc-head" id="treeToggle" type="button" aria-expanded="false"></button>
+            <div class="acc-body tree-body" id="fileTreeBody" hidden></div>
+          </section>
+
+          <!-- 消息传递（好友聊天）：可折叠功能模块；展开时把下方功能模块按钮往下推 -->
+          <section class="acc open" id="msgAcc">
+            <button class="acc-head" id="msgToggle" type="button" aria-expanded="true"></button>
+            <div class="acc-body friend-body" id="friendList"></div>
+          </section>
+
+          <!-- 功能模块导航 -->
+          <nav class="sb-nav" id="moduleNav" aria-label="功能模块"></nav>
+        </div>
+
+        <!-- 本软件 Harness 的工作区：位于左侧栏底部（随左侧栏统一滚动） -->
+        <section class="ws-session-panel" id="wsSessionPanel" aria-label="工作区">
+          <div class="sb-label ws-session-head">
+            <span>工作区</span>
+            <button class="mini-btn" id="harnessNewBtn" type="button" title="新建 Harness 会话" aria-label="新建 Harness 会话"></button>
+          </div>
+          <div class="ws-session-list" id="wsSessionList"></div>
+        </section>
+      </div>
+
+      <div class="sb-foot">
+        <button class="nav-item" data-module="settings" id="settingsNav" type="button">
+          <span class="nav-label">设置</span>
+        </button>
+        <div class="sb-note">Baton Harness 工作区 · 数据保存在本机</div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ==================== 右侧主区 ==================== -->
+  <main class="main">
+    <button class="icon-btn tb-expand" id="expandBtn" type="button" title="展开侧栏（Ctrl+B）" aria-label="展开侧栏" hidden></button>
+
+    <div class="main-body" id="mainBody">
+      <div class="views">
+
+        <!-- ========== 消息交互区：本软件 Harness / 消息传递好友页（工作区与会话在左侧栏底部） ========== -->
+        <section class="view view-harness active" id="view-harness" aria-label="Harness 消息交互区">
+          <div class="harness-draft" id="harnessDraftHero" hidden>
+            <div class="draft-greeting" id="draftGreeting"></div>
+            <div class="draft-sub" id="draftSub"></div>
+          </div>
+          <div class="harness-body">
+            <div class="stream-wrap">
+              <div class="stream" id="stream" tabindex="0"></div>
+              <nav class="minimap" id="minimap" aria-label="用户消息定位"></nav>
+            </div>
+          </div>
+          <div class="composer-wrap">
+            <div class="harness-status" id="harnessStatus" hidden aria-live="polite"></div>
+            <div class="harness-approval" id="harnessApproval" hidden aria-live="assertive"></div>
+            <div class="composer" id="composer">
+              <textarea id="composerInput" rows="1" placeholder="给本地 Harness 发消息" spellcheck="false"></textarea>
+              <div class="composer-bar">
+                <div class="cp-left">
+                  <div class="composer-ws-wrap" id="harnessWorkspaceWrap" hidden>
+                    <button class="chip-btn composer-ws-btn" id="harnessWorkspaceChip" type="button" aria-haspopup="dialog" aria-expanded="false" title="选择工作区">
+                      <span class="composer-ws-ico" id="harnessWorkspaceIco"></span>
+                      <span class="composer-ws-name" id="harnessWorkspaceLabel">选择工作区</span>
+                      <span class="composer-ws-chev" id="harnessWorkspaceChev" aria-hidden="true"></span>
+                    </button>
+                    <div class="ws-picker-pop" id="harnessWorkspacePop" role="dialog" aria-label="选择工作区" hidden>
+                      <div class="ws-picker-search-wrap">
+                        <input class="ws-picker-search" id="harnessWorkspaceSearch" type="search" placeholder="搜索工作区" autocomplete="off" spellcheck="false" aria-label="搜索工作区">
+                      </div>
+                      <div class="ws-picker-list" id="harnessWorkspaceList" role="listbox" aria-label="工作区"></div>
+                      <div class="ws-picker-foot">
+                        <button class="ws-picker-manage" id="harnessWorkspaceManage" type="button"></button>
+                      </div>
+                    </div>
+                  </div>
+                  <button class="chip-btn" id="targetChip" type="button" title="发送对象"></button>
+                  <button class="chip-btn" id="routeBtn" type="button" title="按当前输入推荐工具"></button>
+                </div>
+                <div class="cp-right">
+                  <button class="composer-balance" id="harnessBalance" type="button" hidden></button>
+                  <div class="context-wrap" id="harnessContextWrap" hidden>
+                    <button class="context-trigger" id="harnessContextBtn" type="button" title="上下文" aria-label="上下文" aria-haspopup="dialog" aria-expanded="false">
+                      <svg class="ctx-ring" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <circle class="ctx-ring-track" cx="12" cy="12" r="10" stroke-width="3.5"/>
+                        <circle class="ctx-ring-fill" id="harnessContextRing" cx="12" cy="12" r="10" stroke-width="3.5" stroke-linecap="round" transform="rotate(-90 12 12)"/>
+                      </svg>
+                    </button>
+                    <div class="context-pop" id="harnessContextPanel" role="dialog" aria-label="上下文与余额" hidden>
+                      <div class="ctx-card" id="harnessContextContent"></div>
+                    </div>
+                  </div>
+                  <div class="model-picker" id="harnessModelPicker" hidden>
+                    <button class="model-trigger" id="harnessModelBtn" type="button" aria-haspopup="dialog" aria-expanded="false">
+                      <span class="model-trigger-label" id="harnessModelLabel">选择模型</span>
+                      <span class="model-trigger-chev" id="harnessModelChev" aria-hidden="true"></span>
+                    </button>
+                    <div class="model-panel" id="harnessModelPanel" role="dialog" aria-label="选择模型" hidden>
+                      <div class="mp-providers" id="harnessProviderList" role="listbox" aria-label="提供商"></div>
+                      <div class="mp-models">
+                        <div class="mp-search-wrap">
+                          <input class="mp-search" id="harnessModelSearch" type="search" placeholder="搜索模型" autocomplete="off" spellcheck="false" aria-label="搜索模型">
+                        </div>
+                        <div class="mp-models-list" id="harnessModelList" role="listbox" aria-label="模型"></div>
+                      </div>
+                    </div>
+                  </div>
+                  <span class="cp-hint" id="cpHint">Enter 复制</span>
+                  <button class="send-btn" id="sendBtn" type="button" title="复制到剪贴板" aria-label="复制到剪贴板" disabled></button>
+                </div>
+              </div>
+              <div class="composer-telemetry"><span id="harnessSpeed" hidden></span></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========== 路由推荐 ========== -->
+        <section class="view" id="view-route" aria-label="路由推荐">
+          <div class="page narrow">
+            <div class="page-head">
+              <div>
+                <h1>路由推荐</h1>
+                <p>按历史表现推荐执行工具 · 对应 <code>/route</code> 与 <code>/route/backtest</code></p>
+              </div>
+            </div>
+            <div class="card route-card">
+              <label class="field-label" for="routeTask">任务描述</label>
+              <textarea id="routeTask" rows="3" placeholder="描述你要做的事，例如：修复 dsh 多帧 zstd 末帧未写完时不推进游标" spellcheck="false"></textarea>
+              <div class="route-actions">
+                <span class="muted small">数据来自历史会话统计 · 仅本机计算</span>
+                <button class="btn-primary" id="routeRun" type="button">分析推荐</button>
+              </div>
+            </div>
+            <div id="routeResult"></div>
+            <div id="routeBacktest"></div>
+          </div>
+        </section>
+
+        <!-- ========== 外部工作区 ========== -->
+        <section class="view" id="view-workspaces" aria-label="外部工作区">
+          <div class="page">
+            <div class="page-head">
+              <div>
+                <h1>外部工作区</h1>
+                <p>按外部 Harness 分类 · 每个工作区以「文件夹-会话」展开查看 · 状态存于 <code>~/.baton/workspaces.json</code></p>
+              </div>
+            </div>
+            <div class="add-ws">
+              <input id="wsPathInput" type="text" placeholder="粘贴目录绝对路径，例如 C:/sac/agent-baton" spellcheck="false">
+              <button class="btn-primary" id="wsAddBtn" type="button">纳管并切换</button>
+            </div>
+            <div class="ext-ws-groups" id="extWorkspaceList"></div>
+          </div>
+        </section>
+
+      </div>
+
+      <!-- 文件内容面板：选中文件树中的文件后展开在消息区右侧，可拖中间边框调宽 -->
+      <div class="splitter-v" id="fileSplitter" role="separator" aria-orientation="vertical" title="拖动调节左右宽度" hidden></div>
+      <aside class="file-pane" id="filePane" aria-label="文件内容" hidden>
+        <div class="wb-tabs" id="wbTabs"></div>
+        <div class="wb-toolbar">
+          <div class="wb-crumb" id="wbCrumb"></div>
+          <div class="wb-actions">
+            <div class="seg" id="wbModeSeg">
+              <button data-mode="edit" class="on" type="button">编辑</button>
+              <button data-mode="preview" type="button">预览</button>
+            </div>
+            <button class="btn-soft" id="wbSaveBtn" type="button" title="保存（Ctrl+S）"></button>
+            <button class="icon-btn" id="filePaneClose" type="button" title="关闭文件面板" aria-label="关闭文件面板"></button>
+          </div>
+        </div>
+        <div class="wb-code" id="wbCode"></div>
+      </aside>
+    </div>
+  </main>
 </div>
 
-<main class="shell">
-  <aside class="tree" id="tree" aria-label="文件树"></aside>
-  <div class="splitter" data-split="tree" role="separator" aria-orientation="vertical"></div>
+<div class="settings-modal" id="settingsModal" hidden role="dialog" aria-modal="true" aria-label="设置">
+  <div class="settings-dialog">
+    <button class="icon-btn settings-close" id="settingsClose" type="button" aria-label="关闭设置" title="关闭"></button>
+    <aside class="settings-side">
+      <div class="settings-side-head">设置</div>
+      <nav class="settings-nav" id="settingsNavList" aria-label="设置模块"></nav>
+    </aside>
+    <section class="settings-content" id="settingsContent">
+      <div class="settings-pane" id="settingsPaneGeneral">
+        <div class="settings" id="settingsList"></div>
+      </div>
+      <div class="settings-pane" id="settingsPaneProvider" hidden>
+        <div class="provider-settings" id="providerSettings"></div>
+      </div>
+    </section>
+  </div>
+</div>
 
-  <section class="workarea">
-    <div class="preview" id="preview">
-      <div class="preview-empty" id="previewEmpty">从左侧选择文件</div>
-    </div>
-    <div class="splitter-h" data-split="term" role="separator" aria-orientation="horizontal" hidden></div>
-    <div class="terminal" id="terminal" hidden></div>
-  </section>
-
-  <div class="splitter" data-split="preview" role="separator" aria-orientation="vertical"></div>
-
-  <aside class="contacts" id="contacts" aria-label="会话列表"></aside>
-
-  <div class="splitter" data-split="contacts" role="separator" aria-orientation="vertical"></div>
-
-  <section class="chat">
-    <header class="chat-head" id="chatHead"></header>
-    <div class="stream" id="stream"></div>
-    <footer class="composer">
-      <button id="routeBtn" class="ghost tool" type="button" title="按当前输入的内容推荐工具">推荐</button>
-      <textarea id="msg" rows="1" placeholder="发到群聊（Enter 复制，Shift+Enter 换行）"></textarea>
-      <button id="send" class="send" type="button">发送</button>
-    </footer>
-    <nav class="minimap" id="minimap" aria-label="用户消息定位"></nav>
-  </section>
-</main>
-
-
+<div class="window-drag-bar" aria-hidden="true"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="./app.js"></script>
-<script type="module" src="./workbench.js"></script>
 </body>
 </html>

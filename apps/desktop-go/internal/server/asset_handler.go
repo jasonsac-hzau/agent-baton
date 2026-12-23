@@ -24,6 +24,10 @@ func NewAssetHandler(s *Service, uiDir string) http.Handler {
 			srv.handleFs(w, r, r.URL)
 			return
 		}
+		// 桌面端 Harness agent 的流式事件/运行控制走同源 HTTP（SSE 无法经 bindings）。
+		if strings.HasPrefix(p, "/api/v1/harness/") && srv.dispatchHarnessAgent(w, r, r.URL) {
+			return
+		}
 		if strings.HasPrefix(p, "/api/") {
 			writeErrorStatus(w, http.StatusNotFound, codeUsage, "接口不存在（桌面端数据接口走 bindings）", nil)
 			return

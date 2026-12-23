@@ -34,12 +34,59 @@ export function AddWorkspace(path, alias) {
 }
 
 /**
+ * AppendHarnessMessage 是 POST /harness/sessions/messages 的等价入口。
+ * 只追加一条用户消息并落库，不调用模型、不生成助手回复。
+ * @param {string} id
+ * @param {string} text
+ * @returns {$CancellablePromise<$models.HarnessSessionPayload>}
+ */
+export function AppendHarnessMessage(id, text) {
+    return $Call.ByID(3195053943, id, text);
+}
+
+/**
+ * CreateHarnessSession 是 POST /harness/sessions 的等价入口。
+ * @param {string} workspacePath
+ * @returns {$CancellablePromise<$models.HarnessSessionPayload>}
+ */
+export function CreateHarnessSession(workspacePath) {
+    return $Call.ByID(1123744496, workspacePath);
+}
+
+/**
+ * ExternalWorkspaces 是 GET /external/workspaces 的等价入口。
+ * @param {string} harnessName
+ * @param {string} workspaceFilter
+ * @returns {$CancellablePromise<$models.ExternalWorkspacesPayload>}
+ */
+export function ExternalWorkspaces(harnessName, workspaceFilter) {
+    return $Call.ByID(1402184201, harnessName, workspaceFilter);
+}
+
+/**
  * Focus 是 POST /focus 的等价入口：把目标智能体的桌面窗口切到前台。
  * @param {string} agent
  * @returns {$CancellablePromise<{ [_ in string]?: any } | null>}
  */
 export function Focus(agent) {
     return $Call.ByID(1788505124, agent);
+}
+
+/**
+ * HarnessSessionMessages 是 GET /harness/sessions/messages 的等价入口。
+ * @param {string} id
+ * @returns {$CancellablePromise<$models.HarnessSessionPayload>}
+ */
+export function HarnessSessionMessages(id) {
+    return $Call.ByID(1994836152, id);
+}
+
+/**
+ * HarnessSessions 是 GET /harness/sessions 的等价入口。
+ * @returns {$CancellablePromise<$models.HarnessSessionsPayload>}
+ */
+export function HarnessSessions() {
+    return $Call.ByID(3847174141);
 }
 
 /**

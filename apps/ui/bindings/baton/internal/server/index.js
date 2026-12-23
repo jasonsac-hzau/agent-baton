@@ -10,6 +10,46 @@ export {
 import * as $models from "./models.js";
 
 /**
+ * ExternalSessionSummary 是外部工作区页里的一条会话摘要。
+ * @typedef {$models.ExternalSessionSummary} ExternalSessionSummary
+ */
+
+/**
+ * ExternalWorkspaceGroup 是一个外部工作区及其会话摘要。
+ * @typedef {$models.ExternalWorkspaceGroup} ExternalWorkspaceGroup
+ */
+
+/**
+ * ExternalWorkspacesPayload 是 GET /external/workspaces 的响应体。
+ * @typedef {$models.ExternalWorkspacesPayload} ExternalWorkspacesPayload
+ */
+
+/**
+ * HarnessSessionDetail 是单个会话详情（摘要字段 + messages）。
+ * @typedef {$models.HarnessSessionDetail} HarnessSessionDetail
+ */
+
+/**
+ * HarnessSessionPayload 是新建 / 读取 / 追加消息的响应体。
+ * @typedef {$models.HarnessSessionPayload} HarnessSessionPayload
+ */
+
+/**
+ * HarnessSessionSummary 是列表里的会话摘要。
+ * @typedef {$models.HarnessSessionSummary} HarnessSessionSummary
+ */
+
+/**
+ * HarnessSessionsPayload 是 GET /harness/sessions 的响应体。
+ * @typedef {$models.HarnessSessionsPayload} HarnessSessionsPayload
+ */
+
+/**
+ * HarnessWorkspaceGroup 是按工作区分组的会话列表项。
+ * @typedef {$models.HarnessWorkspaceGroup} HarnessWorkspaceGroup
+ */
+
+/**
  * MessagesPayload 是 /messages 的响应体。
  * @typedef {$models.MessagesPayload} MessagesPayload
  */

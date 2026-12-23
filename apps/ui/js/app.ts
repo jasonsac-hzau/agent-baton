@@ -1,372 +1,249 @@
-import { apiAddWorkspace, apiFocus, apiMessages, apiRoute, apiSetActive, apiWorkspaces, captureToken } from './api.js';
-import { escapeHtml as esc, renderContacts } from './contacts.js';
-import { renderStream } from './messages.js';
-import { highlightDot, renderMinimap } from './minimap.js';
-import { byId, closest } from './dom.js';
-import { AGENTS, isAgent } from './types.js';
+/**
+ * Baton 控制台前端入口。
+ *
+ * 新布局（ChatGPT 桌面端风格）：
+ *   左侧栏：工作区卡片 / 文件树（可折叠）/ 消息传递（可折叠）/ 功能模块 / 工作区（共享滚动）
+ *   中间：Harness 消息（本软件 Harness 或消息传递好友页）/ 路由推荐 / 外部工作区 / 设置
+ *   右侧：文件内容面板（可拖分隔条）
+ *
+ * 所有数据来自 /api/v1/*（浏览器）或 Wails bindings（桌面）；本文件不含 mock 数据。
+ * 时间线 / 轮次不设独立前端模块（信息在群聊消息中体现）。
+ */
+
+import {
+  apiAddWorkspace, apiCreateHarnessSession, apiExternalWorkspaces,
+  apiFocus, apiHarnessAccount, apiHarnessSaveConfig, apiHarnessSessionMessages, apiHarnessSessions, apiMessages, apiRemoveWorkspace,
+  apiRoute, apiRouteBacktest, apiSetActive, apiWorkspaces, captureToken,
+} from './api.js';
+import { renderFriendList, type FriendItem } from './contacts.js';
+import { byId, closest, qs, qsa } from './dom.js';
+import { createFilePane } from './filepane.js';
+import { createFileTree } from './filetree.js';
+import { icon } from './icons.js';
+import { createHarnessAgent, type HarnessAgent, type HarnessStatus } from './harness-agent.js';
+import { enhanceSelects } from './dropdown.js';
+import {
+  CONTEXT_RING_CIRCUMFERENCE, accountSummaryView, contextRingDashOffset, contextUsage,
+  draftGreeting, harnessHasModels, modelSelectionAvailable, modelTriggerView, modelUsageKey,
+  normalizeModelUsage, preferredModelSelection, renderContextPanelHtml, renderModelList,
+  renderModelProviderList, renderWorkspacePickerList, resolveModelMenuProvider,
+} from './harness-chrome.js';
+import { renderThreadHtml } from './messages.js';
+import { ProviderSettings } from './provider-settings.js';
+import {
+  apply as applySettings, bindSettingsPage, get as getSetting, GROUPS, renderSettingsPage, set as setSetting,
+} from './settings.js';
 import type {
-  Activity,
-  AppState,
-  ContactItem,
-  FocusResponse,
-  Message,
-  MessagesResponse,
-  RouteResponse,
-  Skipped,
-  View,
-  WorkspaceItem,
-  WorkspacesResponse,
+  Activity, Agent, ChatTarget, Conflict, ExternalWorkspaceGroup, HarnessAccountInfo, HarnessCatalog,
+  HarnessSessionDetail, HarnessSessionSummary, HarnessWorkspaceGroup, Message,
+  RouteBacktestResponse, RouteResponse, Skipped, WorkspaceItem, WorkspacesResponse,
 } from './types.js';
+import { AGENTS, isAgent } from './types.js';
+import { autoGrow, collapseSpace, esc, hhmm, toast } from './util.js';
 
-captureToken();
+type ModuleId = 'harness' | 'route' | 'workspaces' | 'settings';
 
-const SEEN_KEY = 'baton:seen:v1';
-
-/** 一次 /messages 请求的结果：成功带 data，失败带 error */
-interface FetchResult {
-  status: number;
-  error?: string;
-  data?: MessagesResponse;
+interface SettingsSectionDef {
+  id: string;
+  label: string;
 }
 
-function readSeen(): Record<string, string> {
+const SETTINGS_SECTIONS: SettingsSectionDef[] = [
+  { id: 'provider', label: '模型与提供商' },
+  ...GROUPS.map((group) => ({ id: group, label: group })),
+];
+
+interface ModuleDef {
+  id: ModuleId;
+  iconName: string;
+  label: string;
+  hint: string;
+}
+
+const MODULES: ModuleDef[] = [
+  { id: 'harness', iconName: 'message', label: 'Harness 消息', hint: '本软件 Harness 的消息交互区' },
+  { id: 'route', iconName: 'route', label: '路由推荐', hint: '按历史表现推荐执行工具' },
+  { id: 'workspaces', iconName: 'folders', label: '外部工作区', hint: '按外部 Harness 分类的工作区与会话' },
+];
+
+const AGENT_COLORS: Record<string, string> = { workbuddy: '#7fb0ff', dsh: '#c19cff', datalens: '#6fd3a2' };
+const HARNESS_LABEL: Record<string, string> = { workbuddy: 'WorkBuddy', dsh: 'dsh', datalens: 'DataLens' };
+const FRIEND_TITLES: Record<string, string> = { group: '群聊', workbuddy: 'workbuddy', dsh: 'dsh', datalens: 'datalens' };
+
+interface FriendState {
+  key: 'group' | Agent;
+  title: string;
+  preview: string;
+  time: string;
+  running: boolean;
+  skipped: string;
+}
+
+interface ExternalCache {
+  messages: Message[];
+  activity: Activity[];
+  conflicts: Conflict[];
+  skipped: Skipped[];
+  cursor: string;
+  loaded: boolean;
+}
+
+interface ExternalDataState {
+  loading: boolean;
+  error: string;
+  groups: ExternalWorkspaceGroup[];
+}
+
+const SEEN_KEY = 'baton:seen:v1';
+const MODEL_USAGE_KEY = 'baton:modelUsage:v1';
+
+const state = {
+  module: 'harness' as ModuleId,
+  chatTarget: 'harness' as ChatTarget,
+  target: 'workbuddy' as Agent,
+  activeWs: '',
+  workspaces: [] as WorkspaceItem[],
+  candidates: [] as WorkspaceItem[],
+  collapsed: false,
+  treeOpen: false,
+  msgOpen: true,
+  wsCollapsed: {} as Record<string, boolean>,
+  extCollapsed: {} as Record<string, boolean>,
+  harnessGroups: [] as HarnessWorkspaceGroup[],
+  harnessSession: '',
+  harnessDraft: false,
+  draftWorkspace: '',
+  draftProvider: '',
+  draftModel: '',
+  draftSending: false,
+  harnessMessages: [] as Message[],
+  harnessCatalog: null as HarnessCatalog | null,
+  harnessProvider: '',
+  harnessModel: '',
+  harnessAccount: null as HarnessAccountInfo | null,
+  harnessAccountLoading: false,
+  harnessModelMenuOpen: false,
+  harnessModelFocus: '',
+  harnessModelQuery: '',
+  harnessModelSaving: false,
+  harnessWorkspaceMenuOpen: false,
+  harnessWorkspaceQuery: '',
+  harnessContextPinned: false,
+  modelUsage: {} as Record<string, number>,
+  friends: [] as FriendState[],
+  cache: {} as Record<string, ExternalCache>,
+  externalData: {
+    workbuddy: { loading: true, error: '', groups: [] },
+    dsh: { loading: true, error: '', groups: [] },
+    datalens: { loading: true, error: '', groups: [] },
+  } as Record<Agent, ExternalDataState>,
+  routeCards: {} as Record<string, RouteResponse[]>,
+  routeResult: null as RouteResponse | null,
+  routeBacktest: null as RouteBacktestResponse | null,
+  seen: {} as Record<string, string>,
+};
+
+let providerSettings: ProviderSettings | null = null;
+let settingsSection = 'provider';
+
+const harnessAgent: HarnessAgent = createHarnessAgent({
+  onUpdate: (sessionId) => { handleHarnessUpdate(sessionId); },
+  onTurnClosed: (sessionId) => { void handleHarnessTurnClosed(sessionId); },
+  toast: (message) => toast(message),
+});
+
+function wsKey(path: string): string {
+  return path.replace(/\\/g, '/').replace(/\/+$/u, '').toLowerCase();
+}
+
+function workspaceAlias(path = state.activeWs): string {
+  const hit = state.workspaces.find((item) => wsKey(item.path) === wsKey(path));
+  return hit?.alias ?? '';
+}
+
+function workspaceItem(path: string): WorkspaceItem | null {
+  return state.workspaces.find((item) => wsKey(item.path) === wsKey(path)) ?? null;
+}
+
+function readModelUsage(): Record<string, number> {
   try {
-    return JSON.parse(localStorage.getItem(SEEN_KEY) || '{}') as Record<string, string>;
+    return normalizeModelUsage(JSON.parse(localStorage.getItem(MODEL_USAGE_KEY) || '{}'));
   } catch {
     return {};
   }
 }
 
-/**
- * `el` 里的元素全部按「index.html 一定有该 id」取用（byId 缺失即抛错）——
- * 整个应用只有一份 index.html，缺 id 属于启动期就该暴露的编程错误。
- */
-const el = {
-  ws: byId<HTMLSelectElement>('ws'),
-  wsAdd: byId<HTMLElement>('wsAdd'),
-  wsRow: byId<HTMLElement>('wsrow'),
-  wsPath: byId<HTMLInputElement>('wsPath'),
-  wsConfirm: byId<HTMLElement>('wsConfirm'),
-  meta: byId<HTMLElement>('meta'),
-  refresh: byId<HTMLElement>('refresh'),
-  contacts: byId<HTMLElement>('contacts'),
-  chatHead: byId<HTMLElement>('chatHead'),
-  stream: byId<HTMLElement>('stream'),
-  minimap: byId<HTMLElement>('minimap'),
-  routeBtn: byId<HTMLElement>('routeBtn'),
-  msg: byId<HTMLTextAreaElement>('msg'),
-  send: byId<HTMLButtonElement>('send'),
-};
-
-const state: AppState = {
-  workspace: '',
-  workspaces: [],
-  candidates: [],
-  view: 'group',
-  messages: [],
-  allMessages: [],
-  activity: [],
-  conflicts: [],
-  skipped: [],
-  system: [],
-  error: '',
-  notice: '',
-  updatedAt: '',
-  sending: false,
-  sig: '',
-  seen: readSeen(),
-  cursors: {},
-};
-
-function seenKey(agent: string): string {
-  return `${state.workspace}|${agent}`;
-}
-
-function markSeen(agents: readonly string[]): void {
-  const last = state.messages[state.messages.length - 1];
-  const ts = last ? last.ts : new Date().toISOString();
-  for (const agent of agents) state.seen[seenKey(agent)] = ts;
+function recordModelUsage(provider: string, model: string): void {
+  if (provider === '' || model === '') return;
+  const key = modelUsageKey(provider, model);
+  state.modelUsage[key] = (state.modelUsage[key] ?? 0) + 1;
   try {
-    localStorage.setItem(SEEN_KEY, JSON.stringify(state.seen));
+    localStorage.setItem(MODEL_USAGE_KEY, JSON.stringify(state.modelUsage));
   } catch {
-    /* 隐私模式下写不进去，未读退化为不显示 */
+    /* 隐私模式忽略 */
   }
 }
 
-function fmtTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+function chromeProviderId(): string {
+  return state.harnessDraft ? state.draftProvider : state.harnessProvider;
 }
 
-function previewOf(messages: Message[], agent: string): string {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i];
-    if (message.agent !== agent) continue;
-    if (message.role === 'tool') return `${message.tools.length} 次工具调用`;
-    return message.text.replace(/\s+/gu, ' ').slice(0, 36);
+function chromeModelId(): string {
+  return state.harnessDraft ? state.draftModel : state.harnessModel;
+}
+
+function draftWorkspaceAlias(path = state.draftWorkspace): string {
+  const group = state.harnessGroups.find((item) => wsKey(item.workspace) === wsKey(path));
+  if (group !== undefined && group.alias !== '') return group.alias;
+  return workspaceAlias(path) || path;
+}
+
+function reconcileDraftModel(): void {
+  if (!state.harnessDraft) return;
+  if (modelSelectionAvailable(state.harnessCatalog, state.draftProvider, state.draftModel)) return;
+  const preferred = preferredModelSelection(state.harnessCatalog, state.modelUsage);
+  if (preferred !== null) {
+    state.draftProvider = preferred.provider;
+    state.draftModel = preferred.model;
+  } else {
+    state.draftProvider = '';
+    state.draftModel = '';
   }
-  return '暂无消息';
 }
 
-function unreadOf(messages: Message[], agent: string): number {
-  const since = state.seen[seenKey(agent)];
-  if (!since) return 0;
-  let count = 0;
-  for (const message of messages) {
-    if (message.agent !== agent) continue;
-    if (message.role === 'user') continue;
-    if (message.ts > since) count += 1;
-  }
-  return count;
+function initFriendsState(): void {
+  state.friends = (['group', ...AGENTS] as Array<'group' | Agent>).map((key) => ({
+    key,
+    title: FRIEND_TITLES[key] ?? key,
+    preview: '加载中…',
+    time: '',
+    running: false,
+    skipped: '',
+  }));
 }
 
-function lastTimeOf(messages: Message[], agent: string): string {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].agent === agent) return fmtTime(messages[i].ts);
-  }
-  return '';
+function resetFriendsState(): void {
+  initFriendsState();
 }
 
-function runningOf(agent: string): boolean {
-  return state.activity.some((item: Activity) => item.agent === agent && item.running);
-}
-
-function renderContactsPane(): void {
-  const items: ContactItem[] = [
-    {
-      key: 'group',
-      kind: 'group',
-      title: '群聊',
-      subtitle: state.messages.length > 0
-        ? `${state.messages.length} 条 · ${state.conflicts.length} 处并发`
-        : '三个工具合并视图',
-      time: state.messages.length > 0 ? fmtTime(state.messages[state.messages.length - 1].ts) : '',
-      unread: AGENTS.reduce((sum: number, agent) => sum + unreadOf(state.allMessages, agent), 0),
-      running: AGENTS.some((agent) => runningOf(agent)),
-      active: state.view === 'group',
-    },
-  ];
-
+function resetExternalData(): void {
   for (const agent of AGENTS) {
-    const skipped = state.skipped.find((item: Skipped) => item.agent === agent);
-    items.push({
-      key: agent,
-      kind: 'agent',
-      title: agent,
-      subtitle: skipped ? `未接入：${skipped.reason}` : previewOf(state.allMessages, agent),
-      time: lastTimeOf(state.allMessages, agent),
-      unread: state.view === agent ? 0 : unreadOf(state.allMessages, agent),
-      running: runningOf(agent),
-      active: state.view === agent,
-    });
-  }
-
-  renderContacts(el.contacts, items);
-}
-
-function renderHead(): void {
-  if (state.view === 'group') {
-    const active = state.activity.filter((item: Activity) => item.events > 0).length;
-    const total = AGENTS.length;
-    el.chatHead.innerHTML = `<span class="title">群聊</span>
-      <span class="sub">${total} 个工具 · ${active} 个有活动</span>
-      ${state.conflicts.length > 0 ? `<span class="warn">${state.conflicts.length} 处并发修改</span>` : ''}`;
-    return;
-  }
-  const skipped = state.skipped.find((item: Skipped) => item.agent === state.view);
-  el.chatHead.innerHTML = `<span class="title">${esc(state.view)}</span>
-    <span class="sub">${skipped ? esc(`未接入：${skipped.reason}`) : `${state.messages.length} 条消息`}</span>`;
-}
-
-/** 签名用于跳过无变化的重绘：避免每 3 秒重建 DOM，也避免打断阅读位置 */
-function signature(): string {
-  const last = state.messages[state.messages.length - 1];
-  const flags = state.activity.map((item: Activity) => (item.running ? '1' : '0')).join('');
-  return [state.view, state.messages.length, last ? last.ts : '', state.conflicts.length, flags, state.system.length].join('|');
-}
-
-function render(force = false): void {
-  const sig = signature();
-  if (!force && sig === state.sig) {
-    el.meta.textContent = state.notice || el.meta.textContent;
-    return;
-  }
-  state.sig = sig;
-  el.meta.textContent = state.error
-    ? '出错了'
-    : state.notice
-      ? state.notice
-      : `${state.messages.length} 条 · 更新于 ${fmtTime(state.updatedAt || new Date().toISOString())}`;
-  el.meta.classList.toggle('notice', state.notice.length > 0 && state.error.length === 0);
-
-  if (state.error) {
-    el.stream.innerHTML = `<div class="error">${esc(state.error)}</div>`;
-    el.contacts.innerHTML = '';
-    el.minimap.innerHTML = '';
-    state.sig = '';
-    return;
-  }
-
-  renderContactsPane();
-  renderHead();
-  renderStream(el.stream, state);
-  renderMinimap(el.minimap, state.messages);
-}
-
-async function loadWorkspaces(): Promise<void> {
-  const result = await apiWorkspaces();
-  if (!result.ok || result.data === undefined) return;
-  const payload = result.data;
-  state.workspaces = payload.items || [];
-  state.candidates = payload.candidates || [];
-  state.workspace = payload.active || state.workspace;
-  renderWsSelect();
-}
-
-function renderWsSelect(): void {
-  const options: string[] = [];
-  for (const item of state.workspaces) {
-    options.push(`<option value="${esc(item.path)}">${item.path === state.workspace ? '● ' : ''}${esc(item.alias)}</option>`);
-  }
-  for (const item of state.candidates) {
-    options.push(`<option value="${esc(item.path)}">（未纳管）${esc(item.alias)}</option>`);
-  }
-  if (options.length === 0) options.push('<option value="">无工作区</option>');
-  el.ws.innerHTML = options.join('');
-  el.ws.value = state.workspace;
-}
-
-function wsQuery(): string {
-  return state.workspace ? `&workspace=${encodeURIComponent(state.workspace)}` : '';
-}
-
-/** 按 id 去重合并：增量轮询只回新消息，不能覆盖已有历史 */
-function mergeMessages(old: Message[], incoming: Message[]): Message[] {
-  if (incoming.length === 0) return old;
-  const map = new Map<string, Message>(old.map((message) => [message.id, message]));
-  for (const message of incoming) map.set(message.id, message);
-  const merged = [...map.values()].sort((a, b) =>
-    a.ts === b.ts ? a.id.localeCompare(b.id) : a.ts.localeCompare(b.ts),
-  );
-  return merged.length > 400 ? merged.slice(merged.length - 400) : merged;
-}
-
-/** 带游标的请求：有 cursor 就只要新消息，返回 mode=incremental */
-async function fetchMessages(agent: string, limit: number): Promise<FetchResult> {
-  const cursor = state.cursors[agent] || '';
-  const result = await apiMessages(state.workspace, agent, limit, cursor);
-  if (result.status === 401) return { status: 401, error: 'token 失效，请用控制台打印的完整地址重新打开' };
-  if (!result.ok || result.data === undefined) {
-    return { status: result.status, error: result.error ?? `请求失败（${result.status}）` };
-  }
-  const payload = result.data;
-  if (typeof payload.cursor === 'string' && payload.cursor.length > 0) state.cursors[agent] = payload.cursor;
-  return { status: result.status, data: payload };
-}
-
-function resetThread(): void {
-  state.cursors = {};
-  state.messages = [];
-  state.allMessages = [];
-  state.system = [];
-  state.sig = '';
-}
-
-async function load(): Promise<void> {
-  try {
-    const all = await fetchMessages('all', 120);
-    if (all.error || all.data === undefined) {
-      state.error = all.error ?? '请求失败';
-      render();
-      return;
-    }
-
-    state.allMessages = mergeMessages(state.allMessages, all.data.messages || []);
-    state.activity = all.data.activity || [];
-    state.conflicts = all.data.conflicts || [];
-    state.skipped = all.data.skipped || [];
-
-    if (state.view === 'group') {
-      state.messages = state.allMessages;
-      state.error = '';
-      state.updatedAt = new Date().toISOString();
-      render();
-      if (document.visibilityState === 'visible') markSeen(AGENTS);
-      return;
-    }
-
-    const single = await fetchMessages(state.view, 120);
-    if (single.error || single.data === undefined) {
-      state.error = single.error ?? '请求失败';
-      render();
-      return;
-    }
-    state.messages = mergeMessages(state.messages, single.data.messages || []);
-    state.error = '';
-    state.updatedAt = new Date().toISOString();
-    render();
-    if (document.visibilityState === 'visible') markSeen([state.view]);
-  } catch (err) {
-    state.error = `连接失败：${err instanceof Error ? err.message : '未知错误'}`;
-    render();
+    state.externalData[agent] = { loading: true, error: '', groups: [] };
   }
 }
 
-function setNotice(text: string, ms = 6000): void {
-  state.notice = text;
-  render();
-  if (ms > 0) {
-    setTimeout(() => {
-      if (state.notice === text) {
-        state.notice = '';
-        render();
-      }
-    }, ms);
-  }
-}
-
-async function adoptWorkspace(path: string): Promise<void> {
-  const result = await apiAddWorkspace(path);
-  if (!result.ok || result.data === undefined) {
-    state.error = result.error || `纳管失败（${result.status}）`;
-    render();
-    return;
-  }
-  state.workspace = result.data.active || path;
-  resetThread();
-  state.error = '';
-  state.system = [];
-  await loadWorkspaces();
-  await load();
-  setNotice(`已切换到 ${path}`);
-}
-
-async function switchWorkspace(path: string): Promise<void> {
-  const registered = state.workspaces.some((item: WorkspaceItem) => item.path === path);
-  if (!registered) {
-    await adoptWorkspace(path);
-    return;
-  }
-  const result = await apiSetActive(path);
-  if (!result.ok) {
-    state.error = result.error || `切换失败（${result.status}）`;
-    render();
-    return;
-  }
-  state.workspace = path;
-  state.view = 'group';
-  state.sig = '';
-  state.system = [];
-  state.error = '';
-  await load();
-}
+// ============================================================================
+// 轻提示 / 剪贴板 / 顶栏
+// ============================================================================
 
 async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
+    /* 非安全上下文/未授权时退回 execCommand */
+  }
+  try {
     const area = document.createElement('textarea');
     area.value = text;
     area.style.position = 'fixed';
@@ -376,188 +253,2176 @@ async function copyText(text: string): Promise<boolean> {
     const ok = document.execCommand('copy');
     document.body.removeChild(area);
     return ok;
+  } catch {
+    return false;
   }
 }
 
-/** @某工具 前缀决定复制给谁；群聊默认 WorkBuddy */
-function resolveTarget(text: string): { agent: string; text: string } | null {
-  const hit = /^@(\w+)\s+/u.exec(text);
-  if (hit === null) {
-    return { agent: state.view === 'group' ? 'workbuddy' : state.view, text };
-  }
-  const agent = hit[1];
-  if (!isAgent(agent)) return null;
-  return { agent, text: text.slice(hit[0].length) };
+function isModuleNavActive(id: string): boolean {
+  if (state.module === 'harness') return id === 'harness' && state.chatTarget === 'harness';
+  return id === state.module;
 }
 
-/**
- * 发送 = 复制剪贴板（唯一的写入路径）。
- *
- * 为什么不调后端：目标应用会丢弃一切合成输入（实测 SendInput / PostMessage /
- * WM_PASTE / UIA SetValue 全部失效，见 ADR-016），ACP / dsh Web 两条投递通道也已
- * 按需求下线。所以这里只做两件事：把文本放进剪贴板、告诉用户下一步按什么。
- * 切窗口由双击左侧好友触发（`/focus`），不在发送时自动抢焦点。
- */
-async function sendMessage(): Promise<void> {
-  const raw = el.msg.value.trim();
-  if (raw.length === 0) return;
-  const target = resolveTarget(raw);
-  if (target === null) {
-    state.error = '只能 @workbuddy / @dsh / @datalens';
-    render();
-    return;
+function contactMeta(target: string): string {
+  if (target === 'group') {
+    const active = (state.cache['all']?.activity ?? []).filter((item) => item.events > 0).length;
+    return `3 个工具 · ${active} 个有活动`;
   }
-
-  const copied = await copyText(target.text);
-  if (!copied) {
-    state.error = '复制失败：请手动选中文本复制';
-    render();
-    return;
-  }
-
-  state.error = '';
-  el.msg.value = '';
-  el.msg.style.height = 'auto';
-  setNotice(`已复制 ${target.text.length} 字 · 双击左侧 ${target.agent} 切窗口，再按 Ctrl+V`);
-  render();
+  if (target === 'workbuddy') return '单聊 · 工具会话';
+  if (target === 'dsh') return '单聊 · 工具会话';
+  return '未接入';
 }
 
-async function showRoute(): Promise<void> {
-  const task = el.msg.value.trim();
-  const result = await apiRoute(state.workspace, task);
-  if (!result.ok || result.data === undefined) {
-    state.error = result.error || `推荐失败（${result.status}）`;
-    render();
-    return;
-  }
-
-  const payload = result.data;
-  const lines: string[] = [];
-  lines.push(payload.recommendation ? `推荐 ${payload.recommendation}` : '数据不足，暂无推荐');
-  for (const score of payload.scores || []) {
-    lines.push(`${score.agent} ${score.score} 分`);
-  }
-  for (const skip of payload.skipped || []) lines.push(`${skip.agent} 跳过：${skip.reason}`);
-
-  state.system.push({ ts: new Date().toISOString(), text: lines.join('\n') });
-  state.error = '';
-  render();
-  setNotice('已按当前输入给出推荐');
+function setTopbar(): void {
+  // 顶部标题/状态字段已移除；主区域直接承载当前视图。
 }
 
-/** 双击好友：把该智能体的桌面窗口切到前台 */
-async function focusAgent(agent: string): Promise<void> {
-  setNotice(`正在切换到 ${agent} 的窗口…`, 2000);
-  const result = await apiFocus(agent);
-  if (result.ok && result.data?.ok === true) {
-    setNotice(`已切到 ${agent}${result.data.title ? ` · ${result.data.title}` : ''}`);
-    return;
-  }
-  const message = result.error ?? `切换失败（${result.status}）`;
-  setNotice(result.status === 404 ? `${agent} 未打开：${message}` : message);
+function syncView(): void {
+  const viewId = state.module === 'harness' ? 'view-harness' : `view-${state.module}`;
+  qsa<HTMLElement>('.view').forEach((view) => view.classList.toggle('active', view.id === viewId));
+  qsa<HTMLElement>('[data-module]').forEach((button) => {
+    button.classList.toggle('active', isModuleNavActive(button.dataset.module ?? ''));
+  });
+  renderFriends();
+  renderHarnessSidebar();
+  setTopbar();
 }
 
-el.contacts.addEventListener('click', (event: MouseEvent) => {
-  const node = closest(event, '.contact');
-  if (node === null) return;
-  const key = node.dataset.key ?? '';
-  if (key !== 'group' && !isAgent(key)) return;
-  if (key === state.view) return;
-  const view = key as View;
-  state.view = view;
-  resetThread();
-  markSeen(view === 'group' ? AGENTS : [view]);
-  void load();
-});
+// ============================================================================
+// 设置弹窗（覆盖主窗口；左侧设置模块 / 右侧详情）
+// ============================================================================
 
-// 双击切到该智能体的桌面窗口。双击前会先触发两次 click——
-// 第一次切视图，第二次因 key === state.view 提前返回，所以只会切一次，无需额外防抖。
-el.contacts.addEventListener('dblclick', (event: MouseEvent) => {
-  const node = closest(event, '.contact');
-  if (node === null) return;
-  const key = node.dataset.key ?? '';
-  if (key === 'group') return;
-  void focusAgent(key);
-});
+function renderSettingsModalNav(): void {
+  const nav = qs<HTMLElement>('#settingsNavList');
+  if (nav === null) return;
+  nav.innerHTML = SETTINGS_SECTIONS.map((section) => `
+    <button class="settings-nav-item${section.id === settingsSection ? ' active' : ''}" type="button" data-settings-section="${esc(section.id)}">
+      ${icon(section.id === 'provider' ? 'layers' : 'settings', 15)}
+      <span>${esc(section.label)}</span>
+    </button>`).join('');
+}
 
-el.minimap.addEventListener('click', (event: MouseEvent) => {
-  const item = closest(event, '.mm-item');
-  if (item !== null) {
-    const jump = item.dataset.jump ?? '';
-    const target = document.getElementById(jump);
-    if (target) target.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    highlightDot(el.minimap, jump);
+function selectSettingsModalSection(id: string): void {
+  settingsSection = SETTINGS_SECTIONS.some((section) => section.id === id) ? id : 'provider';
+  const providerPane = qs<HTMLElement>('#settingsPaneProvider');
+  const generalPane = qs<HTMLElement>('#settingsPaneGeneral');
+  if (providerPane !== null) providerPane.hidden = settingsSection !== 'provider';
+  if (generalPane !== null) generalPane.hidden = settingsSection === 'provider';
+  qsa<HTMLElement>('#settingsList .set-group').forEach((section) => {
+    section.hidden = settingsSection === 'provider' || section.dataset.settingsGroup !== settingsSection;
+  });
+  qsa<HTMLElement>('#settingsNavList .settings-nav-item').forEach((button) => {
+    button.classList.toggle('active', button.dataset.settingsSection === settingsSection);
+  });
+}
+
+function openSettingsModal(section = 'provider'): void {
+  const modal = qs<HTMLElement>('#settingsModal');
+  if (modal === null) return;
+  modal.hidden = false;
+  renderSettingsModalNav();
+  selectSettingsModalSection(section);
+  byId<HTMLElement>('settingsNav').classList.add('active');
+}
+
+function closeSettingsModal(): void {
+  const modal = qs<HTMLElement>('#settingsModal');
+  if (modal === null || modal.hidden) return;
+  modal.hidden = true;
+  byId<HTMLElement>('settingsNav').classList.remove('active');
+  closeWsMenu();
+  if (state.harnessModelMenuOpen) closeHarnessModelMenu();
+  if (state.harnessContextPinned) closeHarnessContext();
+}
+
+// ============================================================================
+// 左侧栏：折叠模块 / 工作区卡片 / 功能模块 / 工作区与会话
+// ============================================================================
+
+function applyAccordions(): void {
+  byId<HTMLElement>('fileTreeBody').hidden = !state.treeOpen;
+  byId<HTMLElement>('treeAcc').classList.toggle('open', state.treeOpen);
+  byId<HTMLElement>('treeToggle').setAttribute('aria-expanded', String(state.treeOpen));
+
+  byId<HTMLElement>('friendList').hidden = !state.msgOpen;
+  byId<HTMLElement>('msgAcc').classList.toggle('open', state.msgOpen);
+  byId<HTMLElement>('msgToggle').setAttribute('aria-expanded', String(state.msgOpen));
+}
+
+function toggleTree(): void {
+  state.treeOpen = !state.treeOpen;
+  applyAccordions();
+}
+
+function toggleMessagePassing(): void {
+  state.msgOpen = !state.msgOpen;
+  applyAccordions();
+}
+
+function renderModuleNav(): void {
+  byId<HTMLElement>('moduleNav').innerHTML = '<div class="sb-label">功能模块</div>' + MODULES.map((module) => `
+    <button class="nav-item${isModuleNavActive(module.id) ? ' active' : ''}" data-module="${module.id}" type="button" title="${esc(module.hint)}">
+      ${icon(module.iconName, 18)}
+      <span class="nav-label">${esc(module.label)}</span>
+    </button>`).join('');
+}
+
+function renderWsHeader(): void {
+  const ws = workspaceItem(state.activeWs);
+  byId<HTMLElement>('wsName').textContent = ws ? ws.alias : '未选择工作区';
+  byId<HTMLElement>('wsPath').textContent = ws ? ws.path : '点击下方「外部工作区」纳管目录';
+  byId<HTMLElement>('wsAvatar').textContent = (ws ? ws.alias : '?').slice(0, 1).toUpperCase();
+  const treeMeta = qs<HTMLElement>('#treeMeta');
+  if (treeMeta !== null) treeMeta.textContent = ws ? ws.alias : '';
+}
+
+function renderWsMenu(): void {
+  const options = state.workspaces.map((item) => `
+    <button class="ws-opt" type="button" data-ws-set="${esc(item.path)}" role="menuitem">
+      <span class="ws-opt-main"><span>${esc(item.alias)}</span><code>${esc(item.path)}</code></span>
+      ${wsKey(item.path) === wsKey(state.activeWs) ? `<span class="check">${icon('check', 15)}</span>` : ''}
+    </button>`).join('');
+  byId<HTMLElement>('wsMenu').innerHTML = (options || '<div class="muted small" style="padding:8px">暂无已纳管工作区</div>') + `
+    <div class="ws-menu-sep"></div>
+    <button class="ws-menu-manage" type="button">
+      ${icon('folders', 15)}<span>管理工作区…</span>
+    </button>`;
+}
+
+function toggleWsMenu(force?: boolean): void {
+  const menu = byId<HTMLElement>('wsMenu');
+  const wrap = byId<HTMLElement>('wsWrap');
+  const button = byId<HTMLElement>('wsBtn');
+  const open = force !== undefined ? force : menu.hidden;
+  if (open) renderWsMenu();
+  menu.hidden = !open;
+  wrap.classList.toggle('open', open);
+  button.setAttribute('aria-expanded', String(open));
+}
+
+function closeWsMenu(): void {
+  if (byId<HTMLElement>('wsMenu').hidden) return;
+  toggleWsMenu(false);
+}
+
+function setCollapsed(value: boolean): void {
+  state.collapsed = value;
+  byId<HTMLElement>('app').classList.toggle('collapsed', value);
+  byId<HTMLElement>('expandBtn').hidden = !value;
+}
+
+// ============================================================================
+// 消息传递（好友列表 + 外部消息）
+// ============================================================================
+
+function readSeen(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(SEEN_KEY) || '{}') as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function seenKey(agent: string): string {
+  return `${wsKey(state.activeWs)}|${agent}`;
+}
+
+function markSeenAgents(agents: readonly string[]): void {
+  const messages = state.cache['all']?.messages ?? [];
+  for (const agent of agents) {
+    let latest = '';
+    for (const message of messages) {
+      if (message.agent === agent && message.ts > latest) latest = message.ts;
+    }
+    state.seen[seenKey(agent)] = latest || new Date().toISOString();
+  }
+  try {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(state.seen));
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
+
+function unreadOf(agent: string): number {
+  const since = state.seen[seenKey(agent)];
+  if (!since) return 0;
+  let count = 0;
+  for (const message of state.cache['all']?.messages ?? []) {
+    if (message.agent !== agent) continue;
+    if (message.role === 'user') continue;
+    if (message.ts > since) count += 1;
+  }
+  return count;
+}
+
+function renderFriends(): void {
+  const box = qs<HTMLElement>('#friendList');
+  if (box === null) return;
+  let totalUnread = 0;
+  const items: FriendItem[] = state.friends.map((friend) => {
+    const active = state.module === 'harness' && state.chatTarget === friend.key;
+    const unread = friend.key === 'group'
+      ? AGENTS.reduce((sum, agent) => sum + unreadOf(agent), 0)
+      : unreadOf(friend.key);
+    if (!active) totalUnread += unread;
+    return {
+      key: friend.key,
+      title: friend.title,
+      preview: friend.preview,
+      time: friend.time,
+      unread: active ? 0 : unread,
+      running: friend.running,
+      skipped: friend.skipped,
+      active,
+    };
+  });
+  renderFriendList(box, items);
+  const meta = qs<HTMLElement>('#msgMeta');
+  if (meta !== null) meta.textContent = totalUnread > 0 ? `${totalUnread} 未读` : '';
+}
+
+function mergeMessages(old: Message[], incoming: Message[]): Message[] {
+  const map = new Map<string, Message>(old.map((message) => [message.id, message]));
+  for (const message of incoming) map.set(message.id, message);
+  const merged = [...map.values()].sort((a, b) => (a.ts === b.ts ? a.id.localeCompare(b.id) : a.ts.localeCompare(b.ts)));
+  return merged.length > 400 ? merged.slice(merged.length - 400) : merged;
+}
+
+function previewOfMessage(message: Message): string {
+  if (message.role === 'tool') {
+    const count = Array.isArray(message.tools) ? message.tools.length : 0;
+    return `${count} 次工具调用`;
+  }
+  return collapseSpace(message.text || '').slice(0, 36);
+}
+
+function updateFriendFromMessages(agent: string, messages: Message[], activity: Activity[], skipped: Skipped[]): void {
+  const friend = state.friends.find((item) => item.key === agent);
+  if (friend === undefined) return;
+  const skip = skipped.find((item) => item.agent === agent);
+  friend.skipped = skip ? skip.reason : '';
+  friend.running = activity.some((item) => item.agent === agent && item.running);
+  if (skip !== undefined) {
+    friend.preview = `未接入：${skip.reason}`;
     return;
   }
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message === undefined || message.agent !== agent) continue;
+    friend.preview = previewOfMessage(message);
+    friend.time = hhmm(message.ts);
+    return;
+  }
+  if (friend.preview === '加载中…') friend.preview = '暂无消息';
+}
 
-  const dot = closest(event, '.dot');
-  if (dot === null) return;
-  const jump = dot.dataset.jump ?? '';
-  const target = document.getElementById(jump);
-  if (target) target.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  highlightDot(el.minimap, jump);
-});
+function updateGroupFriend(messages: Message[], activity: Activity[]): void {
+  const friend = state.friends.find((item) => item.key === 'group');
+  if (friend === undefined) return;
+  friend.running = activity.some((item) => item.running);
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message === undefined) continue;
+    friend.preview = previewOfMessage(message);
+    friend.time = hhmm(message.ts);
+    return;
+  }
+  if (friend.preview === '加载中…') friend.preview = '暂无消息';
+}
 
-el.stream.addEventListener('scroll', () => {
-  const rows = el.stream.querySelectorAll<HTMLElement>('.row');
-  let currentId: string | null = null;
-  for (const row of rows) {
-    const rect = row.getBoundingClientRect();
-    if (rect.top >= 0 && rect.top < 160) {
-      currentId = row.id;
-      break;
+function updateFriendsOverview(messages: Message[], activity: Activity[], skipped: Skipped[]): void {
+  updateGroupFriend(messages, activity);
+  for (const agent of AGENTS) updateFriendFromMessages(agent, messages, activity, skipped);
+}
+
+async function loadExternalMessages(key: string, incremental = false): Promise<void> {
+  const existing = state.cache[key];
+  const since = incremental ? existing?.cursor ?? '' : '';
+  const res = await apiMessages(state.activeWs, key, 120, since ? { since } : {});
+  if (!res.ok || res.data === undefined) return;
+  const data = res.data;
+  const cache: ExternalCache = existing ?? {
+    messages: [], activity: [], conflicts: [], skipped: [], cursor: '', loaded: false,
+  };
+  const incoming = data.messages ?? [];
+  if (incremental && data.mode === 'incremental' && since) {
+    cache.messages = mergeMessages(cache.messages, incoming);
+  } else {
+    cache.messages = mergeMessages([], incoming);
+  }
+  cache.activity = data.activity ?? [];
+  cache.conflicts = data.conflicts ?? [];
+  cache.skipped = data.skipped ?? [];
+  cache.cursor = data.cursor || cache.cursor;
+  cache.loaded = true;
+  state.cache[key] = cache;
+  if (key === 'all') {
+    updateFriendsOverview(cache.messages, cache.activity, cache.skipped);
+    renderFriends();
+  } else if (isAgent(key)) {
+    updateFriendFromMessages(key, cache.messages, cache.activity, cache.skipped);
+    renderFriends();
+  }
+  if (state.module === 'harness' && state.chatTarget !== 'harness') renderThread();
+}
+
+async function refreshOverview(): Promise<void> {
+  const res = await apiMessages(state.activeWs, 'all', 120);
+  if (!res.ok || res.data === undefined) return;
+  const data = res.data;
+  state.cache['all'] = {
+    messages: mergeMessages([], data.messages ?? []),
+    activity: data.activity ?? [],
+    conflicts: data.conflicts ?? [],
+    skipped: data.skipped ?? [],
+    cursor: data.cursor || '',
+    loaded: true,
+  };
+  updateFriendsOverview(state.cache['all'].messages, state.cache['all'].activity, state.cache['all'].skipped);
+  renderFriends();
+  if (state.module === 'harness' && state.chatTarget === 'group') renderThread();
+}
+
+// ============================================================================
+// 本软件 Harness：会话
+// ============================================================================
+
+function harnessSessionsForActive(): HarnessSessionSummary[] {
+  const group = state.harnessGroups.find((item) => wsKey(item.workspace) === wsKey(state.activeWs));
+  return group?.sessions ?? [];
+}
+
+function findHarnessSessionSummary(id: string): HarnessSessionSummary | null {
+  for (const group of state.harnessGroups) {
+    for (const session of group.sessions) {
+      if (session.id === id) return session;
     }
   }
-  if (currentId !== null) highlightDot(el.minimap, currentId);
-});
+  return null;
+}
 
-el.send.addEventListener('click', () => { void sendMessage(); });
-el.routeBtn.addEventListener('click', () => { void showRoute(); });
+function currentHarnessSummary(): HarnessSessionSummary | null {
+  if (!state.harnessSession) return null;
+  const inActive = harnessSessionsForActive().find((item) => item.id === state.harnessSession);
+  return inActive ?? findHarnessSessionSummary(state.harnessSession);
+}
 
-el.msg.addEventListener('input', () => {
-  el.msg.style.height = 'auto';
-  el.msg.style.height = `${Math.min(el.msg.scrollHeight, 120)}px`;
-});
-
-el.msg.addEventListener('keydown', (event: KeyboardEvent) => {
-  if (event.key === 'Enter' && !event.shiftKey) {
-    event.preventDefault();
-    void sendMessage();
+async function loadHarnessSessions(preserveSelection: boolean): Promise<void> {
+  const res = await apiHarnessSessions();
+  if (!res.ok || res.data === undefined) {
+    if (res.status !== 401) toast(res.error ?? '加载 Harness 会话失败');
+    return;
   }
-});
+  state.harnessGroups = res.data.groups ?? [];
+  const list = harnessSessionsForActive();
+  if (!preserveSelection || !list.some((item) => item.id === state.harnessSession)) {
+    state.harnessSession = list[0]?.id ?? '';
+  }
+  renderHarnessSidebar();
+}
 
-el.ws.addEventListener('change', () => {
-  const path = el.ws.value;
-  if (path.length === 0) return;
-  void switchWorkspace(path);
-});
+function updateSessionSummary(detail: HarnessSessionDetail): void {
+  for (const group of state.harnessGroups) {
+    const index = group.sessions.findIndex((item) => item.id === detail.id);
+    if (index < 0) continue;
+    group.sessions[index] = {
+      id: detail.id,
+      workspace: detail.workspace,
+      title: detail.title,
+      createdAt: detail.createdAt,
+      updatedAt: detail.updatedAt,
+      preview: detail.preview,
+      messageCount: detail.messageCount,
+    };
+    group.sessions.sort((a, b) => (a.updatedAt === b.updatedAt ? b.id.localeCompare(a.id) : b.updatedAt.localeCompare(a.updatedAt)));
+    return;
+  }
+}
 
-el.wsAdd.addEventListener('click', () => {
-  el.wsRow.hidden = !el.wsRow.hidden;
-  if (!el.wsRow.hidden) el.wsPath.focus();
-});
+async function fetchHarnessMessages(id: string): Promise<void> {
+  if (!id) {
+    state.harnessMessages = [];
+    renderThread();
+    return;
+  }
+  const res = await apiHarnessSessionMessages(id);
+  if (!res.ok || res.data === undefined) {
+    if (res.status === 404) {
+      state.harnessSession = '';
+      state.harnessMessages = [];
+      renderThread();
+    } else {
+      toast(res.error ?? '读取 Harness 会话失败');
+    }
+    return;
+  }
+  const previousId = state.harnessSession;
+  if (previousId !== id && previousId !== '') {
+    // 用户已切走，丢弃过期响应
+    return;
+  }
+  state.harnessMessages = res.data.session.messages ?? [];
+  updateSessionSummary(res.data.session);
+  renderHarnessSidebar();
+  renderThread();
+  setTopbar();
+}
 
-el.wsConfirm.addEventListener('click', () => {
-  const path = el.wsPath.value.trim();
-  if (path.length === 0) return;
-  el.wsPath.value = '';
-  el.wsRow.hidden = true;
-  void adoptWorkspace(path);
-});
+async function loadHarnessMessages(id: string): Promise<void> {
+  if (!id) {
+    state.harnessMessages = [];
+    renderThread();
+    return;
+  }
+  await fetchHarnessMessages(id);
+  await harnessAgent.sync(id);
+  renderHarnessChrome();
+  renderThread();
+  updateComposerPlaceholder();
+  updateSendState();
+  setTopbar();
+}
 
-el.wsPath.addEventListener('keydown', (event: KeyboardEvent) => {
-  if (event.key === 'Enter') el.wsConfirm.click();
-  if (event.key === 'Escape') el.wsRow.hidden = true;
-});
+let harnessViewScheduled = false;
 
-el.refresh.addEventListener('click', () => {
-  void loadWorkspaces().then(() => load());
-});
+function scheduleHarnessView(): void {
+  if (harnessViewScheduled) return;
+  harnessViewScheduled = true;
+  const raf = typeof requestAnimationFrame === 'function'
+    ? requestAnimationFrame
+    : (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 16);
+  raf(() => {
+    harnessViewScheduled = false;
+    if (state.module === 'harness' && state.chatTarget === 'harness') {
+      const stream = qs<HTMLElement>('#stream');
+      const nearBottom = stream !== null && stream.scrollHeight - stream.scrollTop - stream.clientHeight < 180;
+      renderThread();
+      updateComposerPlaceholder();
+      updateSendState();
+      if (nearBottom && stream !== null) stream.scrollTop = stream.scrollHeight;
+    } else {
+      renderHarnessChrome();
+    }
+  });
+}
 
-void loadWorkspaces().then(() => load());
-setInterval(() => {
-  if (document.visibilityState === 'visible') void load();
-}, 3000);
+function handleHarnessUpdate(sessionId: string): void {
+  if (state.harnessSession !== sessionId) return;
+  if (state.module === 'harness' && state.chatTarget === 'harness') scheduleHarnessView();
+  else renderHarnessChrome();
+}
 
-// 工作台在会话初始化之后异步加载：它读 #ws 的工作区值，早加载会拿到空
-void import('./workbench.js');
+async function handleHarnessTurnClosed(sessionId: string): Promise<void> {
+  await loadHarnessSessions(true);
+  if (state.harnessSession === sessionId) await fetchHarnessMessages(sessionId);
+  renderHarnessSidebar();
+  if (state.harnessSession === sessionId) {
+    renderHarnessChrome();
+    renderThread();
+    updateComposerPlaceholder();
+    updateSendState();
+    setTopbar();
+  }
+  void refreshHarnessAccount();
+}
+
+function fmtShortDateTime(iso?: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.getMonth() + 1}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
+function harnessSelection(): { provider?: string; model?: string } | undefined {
+  if (!state.harnessProvider && !state.harnessModel) return undefined;
+  return {
+    provider: state.harnessProvider || undefined,
+    model: state.harnessModel || undefined,
+  };
+}
+
+function closeHarnessModelMenu(): void {
+  state.harnessModelMenuOpen = false;
+  state.harnessModelQuery = '';
+  const picker = qs<HTMLElement>('#harnessModelPicker');
+  const panel = qs<HTMLElement>('#harnessModelPanel');
+  const btn = qs<HTMLButtonElement>('#harnessModelBtn');
+  const search = qs<HTMLInputElement>('#harnessModelSearch');
+  if (panel !== null) panel.hidden = true;
+  if (picker !== null) picker.classList.remove('open');
+  if (btn !== null) btn.setAttribute('aria-expanded', 'false');
+  if (search !== null) search.value = '';
+}
+
+function renderHarnessModelMenu(): void {
+  const catalog = state.harnessCatalog;
+  const providerId = chromeProviderId();
+  const modelId = chromeModelId();
+  state.harnessModelFocus = resolveModelMenuProvider(catalog, providerId, state.harnessModelFocus);
+  const providersEl = qs<HTMLElement>('#harnessProviderList');
+  const modelsEl = qs<HTMLElement>('#harnessModelList');
+  if (providersEl !== null) {
+    providersEl.innerHTML = renderModelProviderList(catalog, providerId, state.harnessModelFocus);
+  }
+  if (modelsEl !== null) {
+    modelsEl.innerHTML = renderModelList(
+      catalog, providerId, state.harnessModelFocus, state.harnessModelQuery, modelId, state.modelUsage,
+    );
+  }
+}
+
+function toggleHarnessModelMenu(): void {
+  if (state.harnessModelMenuOpen) {
+    closeHarnessModelMenu();
+    return;
+  }
+  if (!harnessHasModels(state.harnessCatalog)) {
+    switchModule('settings');
+    return;
+  }
+  closeHarnessContext();
+  closeHarnessWorkspaceMenu();
+  state.harnessModelMenuOpen = true;
+  state.harnessModelQuery = '';
+  state.harnessModelFocus = resolveModelMenuProvider(state.harnessCatalog, chromeProviderId(), '');
+  const search = qs<HTMLInputElement>('#harnessModelSearch');
+  if (search !== null) search.value = '';
+  renderHarnessModelMenu();
+  const picker = qs<HTMLElement>('#harnessModelPicker');
+  const panel = qs<HTMLElement>('#harnessModelPanel');
+  const btn = qs<HTMLButtonElement>('#harnessModelBtn');
+  if (panel !== null) panel.hidden = false;
+  if (picker !== null) picker.classList.add('open');
+  if (btn !== null) btn.setAttribute('aria-expanded', 'true');
+  if (search !== null) search.focus({ preventScroll: true });
+}
+
+function closeHarnessContext(): void {
+  state.harnessContextPinned = false;
+  const panel = qs<HTMLElement>('#harnessContextPanel');
+  const btn = qs<HTMLButtonElement>('#harnessContextBtn');
+  if (panel !== null) panel.hidden = true;
+  if (btn !== null) btn.setAttribute('aria-expanded', 'false');
+}
+
+let harnessContextCloseTimer: number | undefined;
+
+function openHarnessContext(pin = false): void {
+  if (state.chatTarget !== 'harness') return;
+  if (state.harnessModelMenuOpen) closeHarnessModelMenu();
+  closeHarnessWorkspaceMenu();
+  window.clearTimeout(harnessContextCloseTimer);
+  if (pin) state.harnessContextPinned = true;
+  const panel = qs<HTMLElement>('#harnessContextPanel');
+  const btn = qs<HTMLButtonElement>('#harnessContextBtn');
+  if (panel !== null) panel.hidden = false;
+  if (btn !== null) btn.setAttribute('aria-expanded', 'true');
+}
+
+function scheduleHarnessContextClose(): void {
+  if (state.harnessContextPinned) return;
+  window.clearTimeout(harnessContextCloseTimer);
+  harnessContextCloseTimer = window.setTimeout(() => {
+    if (!state.harnessContextPinned) closeHarnessContext();
+  }, 140);
+}
+
+function toggleHarnessContextPinned(): void {
+  const panel = qs<HTMLElement>('#harnessContextPanel');
+  if (panel === null) return;
+  if (panel.hidden) {
+    openHarnessContext(true);
+  } else if (!state.harnessContextPinned) {
+    state.harnessContextPinned = true;
+  } else {
+    closeHarnessContext();
+  }
+}
+
+function renderHarnessContext(): void {
+  const wrap = qs<HTMLElement>('#harnessContextWrap');
+  const btn = qs<HTMLButtonElement>('#harnessContextBtn');
+  const ring = qs<SVGCircleElement>('#harnessContextRing');
+  const content = qs<HTMLElement>('#harnessContextContent');
+  if (wrap === null || btn === null || content === null) return;
+  const sessionId = state.harnessSession;
+  const status = sessionId !== '' ? harnessAgent.status(sessionId) : undefined;
+  const usage = contextUsage(status);
+  const show = state.chatTarget === 'harness' && !state.harnessDraft
+    && (state.harnessProvider !== '' || usage.hasUsage || state.harnessAccount !== null);
+  wrap.hidden = !show;
+  if (!show) return;
+  btn.dataset.level = usage.level;
+  btn.dataset.metric = 'context';
+  const label = usage.hasUsage ? `上下文已用 ${usage.percent}` : '上下文窗口';
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+  if (ring !== null) {
+    ring.setAttribute('stroke-dasharray', CONTEXT_RING_CIRCUMFERENCE.toFixed(2));
+    ring.setAttribute('stroke-dashoffset', contextRingDashOffset(usage.ratio).toFixed(2));
+  }
+  content.innerHTML = renderContextPanelHtml({
+    status,
+    account: state.harnessAccount,
+    accountLoading: state.harnessAccountLoading,
+    providerId: state.harnessProvider,
+    fmtTime: fmtShortDateTime,
+  });
+}
+
+function applyHarnessCatalog(catalog: HarnessCatalog): void {
+  state.harnessCatalog = catalog;
+  const active = catalog.activeProvider || '';
+  const model = catalog.activeModel || '';
+  const changed = state.harnessProvider !== active || state.harnessModel !== model;
+  state.harnessProvider = active;
+  state.harnessModel = model;
+  if (state.harnessDraft) reconcileDraftModel();
+  if (changed) {
+    state.harnessAccount = null;
+    state.harnessAccountLoading = false;
+  }
+  renderHarnessDraft();
+  updateComposerPlaceholder();
+  updateSendState();
+  renderHarnessChrome();
+  void refreshHarnessAccount();
+}
+
+async function changeHarnessModel(provider: string, model: string): Promise<void> {
+  if (state.harnessModelSaving || provider === '' || model === '') return;
+  const currentProvider = chromeProviderId();
+  const currentModel = chromeModelId();
+  if (provider === currentProvider && model === currentModel) {
+    closeHarnessModelMenu();
+    return;
+  }
+  if (state.harnessDraft) {
+    state.draftProvider = provider;
+    state.draftModel = model;
+    closeHarnessModelMenu();
+    renderHarnessChrome();
+    void refreshHarnessAccount();
+    return;
+  }
+  state.harnessModelSaving = true;
+  closeHarnessModelMenu();
+  const res = await apiHarnessSaveConfig({ activeProvider: provider, activeModel: model });
+  state.harnessModelSaving = false;
+  if (!res.ok || res.data === undefined) {
+    toast(res.error ?? '切换模型失败');
+    renderHarnessChrome();
+    return;
+  }
+  applyHarnessCatalog(res.data.config);
+  providerSettings?.applyCatalog(res.data.config);
+}
+
+let harnessAccountRequestSeq = 0;
+
+async function refreshHarnessAccount(): Promise<void> {
+  const providerId = chromeProviderId() || state.harnessCatalog?.activeProvider || '';
+  const seq = ++harnessAccountRequestSeq;
+  if (!providerId) {
+    state.harnessAccount = null;
+    state.harnessAccountLoading = false;
+    renderHarnessChrome();
+    return;
+  }
+  state.harnessAccountLoading = true;
+  renderHarnessChrome();
+  const res = await apiHarnessAccount(providerId);
+  if (seq !== harnessAccountRequestSeq || providerId !== chromeProviderId()) return;
+  state.harnessAccountLoading = false;
+  state.harnessAccount = res.ok && res.data !== undefined ? res.data.account : null;
+  renderHarnessChrome();
+}
+
+function renderHarnessBalance(): void {
+  const el = qs<HTMLElement>('#harnessBalance');
+  if (el === null) return;
+  const view = state.chatTarget === 'harness' ? accountSummaryView(state.harnessAccount, state.harnessAccountLoading) : null;
+  if (view === null || view.text === '') {
+    el.hidden = true;
+    el.innerHTML = '';
+    el.removeAttribute('title');
+    el.removeAttribute('data-tone');
+    return;
+  }
+  el.hidden = false;
+  el.dataset.tone = view.tone;
+  el.title = view.title;
+  el.innerHTML = `<i class="cb-dot" aria-hidden="true"></i><span>${esc(view.text)}</span>`;
+}
+
+function renderHarnessSpeed(status?: HarnessStatus): void {
+  const el = qs<HTMLElement>('#harnessSpeed');
+  if (el === null) return;
+  if (state.chatTarget === 'harness' && !state.harnessDraft && status !== undefined && status.tokensPerSecond > 0) {
+    el.hidden = false;
+    el.textContent = `${status.tokensPerSecond.toFixed(1)} tok/s`;
+  } else {
+    el.hidden = true;
+    el.textContent = '';
+  }
+}
+
+function renderHarnessChrome(): void {
+  const statusEl = qs<HTMLElement>('#harnessStatus');
+  const approvalEl = qs<HTMLElement>('#harnessApproval');
+  if (statusEl === null || approvalEl === null) return;
+  const isHarness = state.chatTarget === 'harness';
+  const picker = qs<HTMLElement>('#harnessModelPicker');
+  if (picker !== null) picker.hidden = !isHarness;
+  if (!isHarness) {
+    if (state.harnessModelMenuOpen) closeHarnessModelMenu();
+    closeHarnessContext();
+    const contextWrap = qs<HTMLElement>('#harnessContextWrap');
+    if (contextWrap !== null) contextWrap.hidden = true;
+    renderHarnessBalance();
+    renderHarnessSpeed();
+    statusEl.hidden = true;
+    statusEl.innerHTML = '';
+    approvalEl.hidden = true;
+    approvalEl.innerHTML = '';
+    return;
+  }
+
+  const trigger = modelTriggerView(state.harnessCatalog, chromeProviderId(), chromeModelId());
+  const modelBtn = qs<HTMLButtonElement>('#harnessModelBtn');
+  const modelLabel = qs<HTMLElement>('#harnessModelLabel');
+  if (modelLabel !== null) modelLabel.textContent = trigger.label;
+  if (modelBtn !== null) {
+    modelBtn.title = trigger.title;
+    modelBtn.setAttribute('aria-label', trigger.title);
+  }
+  if (state.harnessModelMenuOpen) renderHarnessModelMenu();
+  renderHarnessContext();
+  renderHarnessBalance();
+
+  if (state.harnessDraft) {
+    renderHarnessSpeed();
+    statusEl.hidden = true;
+    statusEl.innerHTML = '';
+    approvalEl.hidden = true;
+    approvalEl.innerHTML = '';
+    return;
+  }
+
+  const sessionId = state.harnessSession;
+  const status = sessionId !== '' ? harnessAgent.status(sessionId) : undefined;
+  renderHarnessSpeed(status);
+  const run = sessionId !== '' ? harnessAgent.run(sessionId) : undefined;
+  const pending = run?.pendingApproval ?? null;
+  const parts: string[] = [];
+  if (status?.error) {
+    parts.push(`<span class="hs-error">${esc(status.error)}</span>`);
+  } else if (status !== undefined && status.notice !== '' && status.notice !== '本轮完成') {
+    if (!(pending !== null && status.notice.startsWith('等待审批'))) {
+      parts.push(`<span class="hs-notice">${esc(status.notice)}</span>`);
+    }
+  }
+  if (run?.running) parts.push('<button class="hs-cancel" type="button" data-cancel-run="1">取消</button>');
+  if (parts.length === 0) {
+    statusEl.hidden = true;
+    statusEl.innerHTML = '';
+  } else {
+    statusEl.hidden = false;
+    statusEl.innerHTML = parts.join('');
+  }
+
+  if (pending === null) {
+    approvalEl.hidden = true;
+    approvalEl.innerHTML = '';
+    return;
+  }
+  approvalEl.hidden = false;
+  const disabled = pending.submitting ? ' disabled' : '';
+  const expires = pending.expiresAt ? ` · 截止 ${esc(hhmm(pending.expiresAt))}` : '';
+  approvalEl.innerHTML = `
+    <div class="ha-body">
+      <div class="ha-title">${icon('alert', 14)} 需要审批 · ${esc(pending.tool)}</div>
+      <div class="ha-risk">${esc(pending.risk)}${expires}</div>
+      ${pending.command ? `<div class="ha-command">${esc(pending.command)}</div>` : ''}
+    </div>
+    <div class="ha-actions">
+      <button class="ha-btn primary" type="button" data-approval-decision="allowed-once"${disabled}>允许一次</button>
+      <button class="ha-btn" type="button" data-approval-decision="always"${disabled}>始终允许</button>
+      <button class="ha-btn danger" type="button" data-approval-decision="rejected"${disabled}>拒绝</button>
+    </div>`;
+}
+
+async function submitHarnessApproval(decision: 'allowed-once' | 'rejected' | 'always'): Promise<void> {
+  const res = await harnessAgent.approve(state.harnessSession, decision);
+  if (!res.ok) toast(res.error ?? '提交审批失败');
+  else toast(decision === 'rejected' ? '已拒绝该操作' : decision === 'always' ? '已允许（本会话始终允许）' : '已允许本次');
+}
+
+async function cancelHarnessRun(): Promise<void> {
+  const res = await harnessAgent.cancel(state.harnessSession);
+  if (!res.ok) toast(res.error ?? '取消失败');
+  else toast('已请求取消当前运行');
+}
+
+function renderHarnessSidebar(): void {
+  const box = qs<HTMLElement>('#wsSessionList');
+  if (box === null) return;
+  if (state.harnessGroups.length === 0) {
+    box.innerHTML = '<div class="hs-empty">暂无工作区，点击 + 选择或纳管目录</div>';
+    return;
+  }
+  const onHarness = state.module === 'harness' && state.chatTarget === 'harness';
+  const draftOn = onHarness && state.harnessDraft;
+  box.innerHTML = state.harnessGroups.map((group) => {
+    const key = wsKey(group.workspace);
+    const collapsed = Boolean(state.wsCollapsed[key]);
+    const activeGroup = key === wsKey(state.activeWs);
+    const draftActive = draftOn && key === wsKey(state.draftWorkspace);
+    const sessionsHtml = collapsed ? '' : (group.sessions.length === 0
+      ? '<div class="wss-empty">暂无会话</div>'
+      : group.sessions.map((session) => {
+          const active = !draftOn && onHarness && activeGroup && session.id === state.harnessSession;
+          return `
+            <button class="wss-session${active ? ' active' : ''}" type="button" data-ws-session="${esc(session.id)}" title="${esc(session.title)} · ${esc(session.preview)}">
+              <span class="wss-session-title">${esc(session.title)}</span>
+              <span class="wss-session-time">${esc(hhmm(session.updatedAt))}</span>
+            </button>`;
+        }).join(''));
+    return `
+      <div class="wss-group${collapsed ? ' collapsed' : ''}${draftActive ? ' draft-active' : ''}">
+        <button class="wss-ws${draftActive ? ' active' : ''}" type="button" data-ws-group="${esc(group.workspace)}" aria-expanded="${!collapsed}" title="${esc(group.workspace)}">
+          <span class="wss-chev">${icon(collapsed ? 'chevron-right' : 'chevron-down', 13)}</span>
+          ${icon('folder', 16)}
+          <span class="wss-ws-name">${esc(group.alias)}</span>
+        </button>
+        <div class="wss-sessions">${sessionsHtml}</div>
+      </div>`;
+  }).join('');
+}
+
+// ============================================================================
+// 左侧栏「工作区」+ 新会话草稿页（ZCode 风格）
+// ============================================================================
+
+function draftWorkspaceOptions(): Array<{ path: string; alias: string }> {
+  const seen = new Set<string>();
+  const out: Array<{ path: string; alias: string }> = [];
+  const push = (path: string, alias: string): void => {
+    const key = wsKey(path);
+    if (key === '' || seen.has(key)) return;
+    seen.add(key);
+    out.push({ path, alias: alias || workspaceAlias(path) || path });
+  };
+  for (const group of state.harnessGroups) push(group.workspace, group.alias);
+  for (const item of state.workspaces) push(item.path, item.alias);
+  return out;
+}
+
+function closeHarnessWorkspaceMenu(): void {
+  state.harnessWorkspaceMenuOpen = false;
+  state.harnessWorkspaceQuery = '';
+  const pop = qs<HTMLElement>('#harnessWorkspacePop');
+  const chip = qs<HTMLButtonElement>('#harnessWorkspaceChip');
+  const search = qs<HTMLInputElement>('#harnessWorkspaceSearch');
+  const wrap = qs<HTMLElement>('#harnessWorkspaceWrap');
+  if (pop !== null) pop.hidden = true;
+  if (chip !== null) chip.setAttribute('aria-expanded', 'false');
+  if (search !== null) search.value = '';
+  if (wrap !== null) wrap.classList.remove('open');
+}
+
+function renderHarnessWorkspaceMenu(): void {
+  const list = qs<HTMLElement>('#harnessWorkspaceList');
+  if (list === null) return;
+  list.innerHTML = renderWorkspacePickerList(draftWorkspaceOptions(), state.draftWorkspace, state.harnessWorkspaceQuery);
+}
+
+function toggleHarnessWorkspaceMenu(): void {
+  if (state.harnessWorkspaceMenuOpen) {
+    closeHarnessWorkspaceMenu();
+    return;
+  }
+  if (state.harnessModelMenuOpen) closeHarnessModelMenu();
+  closeHarnessContext();
+  state.harnessWorkspaceMenuOpen = true;
+  state.harnessWorkspaceQuery = '';
+  renderHarnessWorkspaceMenu();
+  const pop = qs<HTMLElement>('#harnessWorkspacePop');
+  const chip = qs<HTMLButtonElement>('#harnessWorkspaceChip');
+  const wrap = qs<HTMLElement>('#harnessWorkspaceWrap');
+  const search = qs<HTMLInputElement>('#harnessWorkspaceSearch');
+  if (pop !== null) pop.hidden = false;
+  if (chip !== null) chip.setAttribute('aria-expanded', 'true');
+  if (wrap !== null) wrap.classList.add('open');
+  if (search !== null) {
+    search.value = '';
+    search.focus({ preventScroll: true });
+  }
+}
+
+function renderHarnessDraft(): void {
+  const view = qs<HTMLElement>('#view-harness');
+  const hero = qs<HTMLElement>('#harnessDraftHero');
+  const isDraft = state.module === 'harness' && state.chatTarget === 'harness' && state.harnessDraft;
+  if (view !== null) view.classList.toggle('draft', isDraft);
+  if (hero !== null) hero.hidden = !isDraft;
+  const wrap = qs<HTMLElement>('#harnessWorkspaceWrap');
+  if (wrap !== null) wrap.hidden = !isDraft;
+  const routeBtn = qs<HTMLElement>('#routeBtn');
+  if (routeBtn !== null) routeBtn.hidden = isDraft;
+  if (!isDraft) {
+    closeHarnessWorkspaceMenu();
+    return;
+  }
+  const alias = state.draftWorkspace ? draftWorkspaceAlias() : '';
+  const greeting = qs<HTMLElement>('#draftGreeting');
+  if (greeting !== null) greeting.textContent = draftGreeting(new Date().getHours());
+  const sub = qs<HTMLElement>('#draftSub');
+  if (sub !== null) {
+    sub.textContent = alias
+      ? `在 ${alias} 工作区开始新的 Harness 会话`
+      : '选择工作区，开始新的 Harness 会话';
+  }
+  const label = qs<HTMLElement>('#harnessWorkspaceLabel');
+  if (label !== null) label.textContent = alias || '选择工作区';
+  const chip = qs<HTMLButtonElement>('#harnessWorkspaceChip');
+  if (chip !== null) {
+    chip.title = state.draftWorkspace ? `${alias} · ${state.draftWorkspace}` : '选择工作区';
+  }
+  if (state.harnessWorkspaceMenuOpen) renderHarnessWorkspaceMenu();
+}
+
+async function enterHarnessDraft(): Promise<void> {
+  state.module = 'harness';
+  state.chatTarget = 'harness';
+  state.harnessDraft = true;
+  state.harnessSession = '';
+  state.harnessMessages = [];
+  state.draftSending = false;
+  closeHarnessModelMenu();
+  closeHarnessWorkspaceMenu();
+  closeHarnessContext();
+  const options = draftWorkspaceOptions();
+  state.draftWorkspace = state.activeWs || options[0]?.path || '';
+  const preferred = preferredModelSelection(state.harnessCatalog, state.modelUsage);
+  if (preferred !== null) {
+    state.draftProvider = preferred.provider;
+    state.draftModel = preferred.model;
+  } else {
+    state.draftProvider = state.harnessProvider;
+    state.draftModel = state.harnessModel;
+  }
+  const input = qs<HTMLTextAreaElement>('#composerInput');
+  if (input !== null) {
+    input.value = '';
+    autoGrow(input);
+  }
+  syncView();
+  renderHarnessDraft();
+  renderThread();
+  updateTargetChip();
+  updateComposerPlaceholder();
+  updateSendState();
+  renderHarnessChrome();
+  void refreshHarnessAccount();
+  if (input !== null) input.focus();
+}
+
+async function sendDraftMessage(raw: string): Promise<void> {
+  if (state.draftSending) return;
+  const options = draftWorkspaceOptions();
+  let workspace = state.draftWorkspace;
+  if (workspace === '' || !options.some((item) => wsKey(item.path) === wsKey(workspace))) {
+    const fallback = state.activeWs || options[0]?.path || '';
+    if (fallback === '') {
+      toast('请先选择或纳管工作区');
+      return;
+    }
+    workspace = fallback;
+    state.draftWorkspace = workspace;
+    renderHarnessDraft();
+  }
+  const provider = state.draftProvider;
+  const model = state.draftModel;
+  if (provider === '' || model === '' || !modelSelectionAvailable(state.harnessCatalog, provider, model)) {
+    toast('请先在设置中配置并选择模型');
+    openSettingsModal('provider');
+    return;
+  }
+  state.draftSending = true;
+  updateSendState();
+  try {
+    if (provider !== state.harnessProvider || model !== state.harnessModel) {
+      const saved = await apiHarnessSaveConfig({ activeProvider: provider, activeModel: model });
+      if (!saved.ok || saved.data === undefined) {
+        toast(saved.error ?? '保存模型选择失败');
+        return;
+      }
+      applyHarnessCatalog(saved.data.config);
+      providerSettings?.applyCatalog(saved.data.config);
+      state.draftProvider = provider;
+      state.draftModel = model;
+    }
+    if (wsKey(workspace) !== wsKey(state.activeWs)) {
+      const switched = await switchWorkspace(workspace, { silentNotice: true, refreshPage: false });
+      if (!switched) return;
+    }
+    const res = await apiCreateHarnessSession(state.activeWs || workspace);
+    if (!res.ok || res.data === undefined) {
+      toast(res.error ?? '创建会话失败');
+      return;
+    }
+    const detail = res.data.session;
+    harnessAgent.initSession(detail.id);
+    state.wsCollapsed[wsKey(state.activeWs)] = false;
+    await loadHarnessSessions(false);
+    state.harnessDraft = false;
+    state.draftSending = false;
+    state.harnessSession = detail.id;
+    state.harnessMessages = detail.messages ?? [];
+    renderHarnessDraft();
+    renderHarnessSidebar();
+    renderThread();
+    updateTargetChip();
+    updateComposerPlaceholder();
+    updateSendState();
+    renderHarnessChrome();
+    const input = qs<HTMLTextAreaElement>('#composerInput');
+    if (input !== null) {
+      input.value = '';
+      autoGrow(input);
+    }
+    updateSendState();
+    const started = await harnessAgent.startRun(detail.id, state.activeWs, raw, { provider, model });
+    if (!started.ok) {
+      if (input !== null) {
+        input.value = raw;
+        autoGrow(input);
+      }
+      updateSendState();
+      toast(started.error ?? '启动运行失败');
+      return;
+    }
+    recordModelUsage(provider, model);
+    updateComposerPlaceholder();
+    renderHarnessChrome();
+    renderThread();
+  } finally {
+    if (state.harnessDraft) {
+      state.draftSending = false;
+      updateSendState();
+    }
+  }
+}
+
+async function openMessagePage(target: ChatTarget): Promise<void> {
+  const wasDraft = state.harnessDraft;
+  state.module = 'harness';
+  state.chatTarget = target;
+  state.target = isAgent(target) ? target : 'workbuddy';
+  state.harnessDraft = false;
+  if (target === 'harness') {
+    if (state.harnessSession === '' || findHarnessSessionSummary(state.harnessSession) === null) {
+      state.harnessSession = harnessSessionsForActive()[0]?.id ?? '';
+    }
+    if (state.harnessSession === '') {
+      await enterHarnessDraft();
+      return;
+    }
+  }
+  syncView();
+  renderHarnessDraft();
+  updateTargetChip();
+  updateComposerPlaceholder();
+  const stream = qs<HTMLElement>('#stream');
+  if (target === 'harness') {
+    renderThread();
+    if (state.harnessSession) await loadHarnessMessages(state.harnessSession);
+    else renderThread();
+    if (wasDraft) void refreshHarnessAccount();
+  } else {
+    renderThread();
+    const key = target === 'group' ? 'all' : target;
+    await loadExternalMessages(key);
+    markSeenAgents(target === 'group' ? AGENTS : [target]);
+    renderFriends();
+    renderThread();
+  }
+  closeWsMenu();
+  if (stream !== null) stream.scrollTop = 0;
+  highlightMinimap();
+  setTopbar();
+}
+
+async function selectHarnessSession(id: string): Promise<void> {
+  const summary = findHarnessSessionSummary(id);
+  if (summary === null) return;
+  closeHarnessModelMenu();
+  closeHarnessWorkspaceMenu();
+  if (wsKey(summary.workspace) !== wsKey(state.activeWs)) {
+    const ok = await switchWorkspace(summary.workspace, { sessionId: id, silentNotice: true, refreshPage: false });
+    if (!ok) return;
+  } else {
+    state.harnessSession = id;
+  }
+  state.harnessDraft = false;
+  state.draftSending = false;
+  await openMessagePage('harness');
+}
+
+async function newHarnessSession(): Promise<void> {
+  await enterHarnessDraft();
+}
+
+// ============================================================================
+// 消息流渲染 / 发送 / 推荐
+// ============================================================================
+
+function renderThread(): void {
+  const stream = qs<HTMLElement>('#stream');
+  const minimap = qs<HTMLElement>('#minimap');
+  if (stream === null || minimap === null) return;
+  const target = state.chatTarget;
+  let messages: Message[] = [];
+  let conflicts: Conflict[] = [];
+  let skipped: Skipped[] = [];
+  let runningAgents: string[] = [];
+  if (target === 'harness') {
+    const run = harnessAgent.run(state.harnessSession);
+    messages = harnessAgent.displayMessages(state.harnessSession, state.harnessMessages);
+    runningAgents = run?.running ? ['harness'] : [];
+  } else {
+    const key = target === 'group' ? 'all' : target;
+    const cache = state.cache[key];
+    messages = cache?.messages ?? [];
+    conflicts = target === 'group' ? cache?.conflicts ?? [] : [];
+    skipped = cache?.skipped ?? [];
+    const activity = cache?.activity ?? [];
+    runningAgents = activity.filter((item) => item.running).map((item) => item.agent);
+  }
+  const result = renderThreadHtml({
+    target,
+    messages,
+    conflicts,
+    runningAgents,
+    skipped,
+    routeCards: state.routeCards[target] ?? [],
+    workspaceAlias: workspaceAlias(),
+  });
+  stream.innerHTML = result.html;
+  minimap.innerHTML = result.dots
+    .map((dot) => `<button class="mm-dot" type="button" data-jump="${dot.id}" title="${esc(dot.title)}" aria-label="${esc(dot.title)}"></button>`)
+    .join('');
+  renderHarnessChrome();
+}
+
+function highlightMinimap(): void {
+  const stream = qs<HTMLElement>('#stream');
+  const minimap = qs<HTMLElement>('#minimap');
+  if (stream === null || minimap === null) return;
+  const dots = qsa<HTMLElement>('.mm-dot', minimap);
+  if (dots.length === 0) return;
+  const streamTop = stream.getBoundingClientRect().top;
+  let current = '';
+  for (const element of qsa<HTMLElement>('.msg.user', stream)) {
+    if (element.getBoundingClientRect().top - streamTop <= 140) current = element.id;
+  }
+  dots.forEach((dot) => dot.classList.toggle('on', dot.dataset.jump === current));
+}
+
+function updateTargetChip(): void {
+  const chip = qs<HTMLElement>('#targetChip');
+  if (chip === null) return;
+  if (state.chatTarget === 'harness') {
+    chip.hidden = true;
+    chip.innerHTML = '';
+    return;
+  }
+  chip.hidden = false;
+  chip.classList.remove('static');
+  chip.innerHTML = `${icon('message', 14)}<span>@${esc(state.target)}</span>`;
+  chip.title = `当前发送对象：${state.target}（也可在输入框用 @dsh / @datalens 前缀指定）`;
+}
+
+function updateComposerPlaceholder(): void {
+  const input = qs<HTMLTextAreaElement>('#composerInput');
+  if (input === null) return;
+  if (state.chatTarget === 'harness') {
+    if (state.harnessDraft) {
+      input.placeholder = '向 Baton 提问，开始新的 Harness 会话';
+    } else {
+      input.placeholder = harnessAgent.isRunning(state.harnessSession)
+        ? '输入将加入队列'
+        : '给本地 Harness 发消息';
+    }
+  } else if (state.chatTarget === 'group') {
+    input.placeholder = '发到群聊';
+  } else {
+    input.placeholder = `给 ${state.chatTarget} 发消息`;
+  }
+}
+
+function updateSendState(): void {
+  const input = qs<HTMLTextAreaElement>('#composerInput');
+  const send = qs<HTMLButtonElement>('#sendBtn');
+  const hint = qs<HTMLElement>('#cpHint');
+  if (input === null || send === null) return;
+  const has = input.value.trim().length > 0;
+  if (state.chatTarget === 'harness') {
+    if (state.harnessDraft) {
+      send.disabled = !has || state.draftSending;
+      send.title = state.draftSending ? '正在创建会话…' : '发送并创建会话';
+      send.setAttribute('aria-label', send.title);
+    } else {
+      const running = harnessAgent.isRunning(state.harnessSession);
+      send.disabled = !has;
+      send.title = running ? '加入队列（当前轮结束后处理）' : '发送到 Harness';
+      send.setAttribute('aria-label', running ? '加入队列' : '发送到 Harness');
+    }
+    if (hint !== null) {
+      hint.hidden = true;
+      hint.textContent = '';
+    }
+    return;
+  }
+  send.disabled = !has;
+  send.title = '复制到剪贴板';
+  send.setAttribute('aria-label', '复制到剪贴板');
+  if (hint !== null) {
+    hint.hidden = false;
+    hint.textContent = has ? 'Enter 复制到剪贴板' : 'Enter 复制';
+  }
+}
+
+function resolveTarget(raw: string): { agent: Agent; text: string } | null {
+  const hit = /^@(\w+)\s+/u.exec(raw);
+  if (hit !== null) {
+    const name = hit[1] ?? '';
+    if (!isAgent(name)) return null;
+    return { agent: name, text: raw.slice(hit[0].length).trim() };
+  }
+  return { agent: state.target, text: raw };
+}
+
+async function sendMessage(): Promise<void> {
+  const input = qs<HTMLTextAreaElement>('#composerInput');
+  if (input === null) return;
+  const raw = input.value.trim();
+  if (raw.length === 0) return;
+
+  if (state.chatTarget === 'harness') {
+    if (state.harnessDraft) {
+      await sendDraftMessage(raw);
+      return;
+    }
+    const sessionId = state.harnessSession;
+    if (sessionId === '') {
+      await enterHarnessDraft();
+      await sendDraftMessage(raw);
+      return;
+    }
+    if (harnessAgent.isRunning(sessionId)) {
+      const res = await harnessAgent.queueInput(sessionId, raw, 'followup');
+      if (!res.ok) {
+        toast(res.error ?? '加入队列失败');
+        return;
+      }
+      input.value = '';
+      autoGrow(input);
+      updateSendState();
+      updateComposerPlaceholder();
+      toast('已加入队列，将在当前轮次结束后处理');
+      return;
+    }
+    const started = await harnessAgent.startRun(sessionId, state.activeWs, raw, harnessSelection());
+    if (!started.ok) {
+      toast(started.error ?? '启动运行失败');
+      return;
+    }
+    recordModelUsage(state.harnessProvider, state.harnessModel);
+    input.value = '';
+    autoGrow(input);
+    updateSendState();
+    updateComposerPlaceholder();
+    renderHarnessChrome();
+    renderThread();
+    return;
+  }
+
+  const resolved = resolveTarget(raw);
+  if (resolved === null) {
+    toast('只能 @workbuddy / @dsh / @datalens');
+    return;
+  }
+  const copied = await copyText(resolved.text);
+  input.value = '';
+  autoGrow(input);
+  updateSendState();
+  const verb = copied ? '已复制' : '剪贴板不可用（预览态模拟）';
+  toast(`${verb} ${resolved.text.length} 字 · 双击左侧消息传递里的 ${resolved.agent} 头像切窗口，再按 Ctrl+V`);
+}
+
+async function showComposerRoute(): Promise<void> {
+  const input = qs<HTMLTextAreaElement>('#composerInput');
+  const task = input?.value.trim() || '把服务拉起来，前后端同源';
+  const res = await apiRoute(state.activeWs, task);
+  if (!res.ok || res.data === undefined) {
+    toast(res.error ?? '推荐失败');
+    return;
+  }
+  const key = state.chatTarget;
+  const list = state.routeCards[key] ?? [];
+  list.push(res.data);
+  state.routeCards[key] = list;
+  renderThread();
+  const stream = qs<HTMLElement>('#stream');
+  if (stream !== null) stream.scrollTo({ top: stream.scrollHeight, behavior: 'smooth' });
+  toast('已按当前输入给出推荐');
+}
+
+// ============================================================================
+// 本软件 Harness 与外部工作区共享的「工作区切换」与工作区数据
+// ============================================================================
+
+async function loadExternalData(): Promise<void> {
+  resetExternalData();
+  renderWorkspacesPage();
+  await Promise.all(AGENTS.map(async (agent) => {
+    const res = await apiExternalWorkspaces(agent, '');
+    if (res.ok && res.data !== undefined) {
+      state.externalData[agent] = { loading: false, error: '', groups: res.data.groups ?? [] };
+    } else {
+      state.externalData[agent] = { loading: false, error: res.error ?? '加载失败', groups: [] };
+    }
+    renderWorkspacesPage();
+  }));
+  if (state.module === 'workspaces') renderWorkspacesPage();
+}
+
+interface SwitchWorkspaceOptions {
+  sessionId?: string;
+  silentNotice?: boolean;
+  refreshPage?: boolean;
+}
+
+async function switchWorkspace(path: string, options: SwitchWorkspaceOptions = {}): Promise<boolean> {
+  const changed = wsKey(path) !== wsKey(state.activeWs);
+  if (!changed) {
+    if (options.sessionId) {
+      state.harnessSession = options.sessionId;
+      renderHarnessSidebar();
+    }
+    return true;
+  }
+  if (!filePane.confirmDiscard()) return false;
+  const res = await apiSetActive(path);
+  if (!res.ok) {
+    toast(res.error ?? '切换工作区失败');
+    return false;
+  }
+  state.activeWs = res.data?.active ?? path;
+  filePane.resetForWorkspace();
+  state.cache = {};
+  state.routeCards = {};
+  state.routeResult = null;
+  state.harnessMessages = [];
+  resetFriendsState();
+  renderWsHeader();
+  renderWsMenu();
+  await fileTree.setWorkspace(state.activeWs, workspaceAlias());
+  await Promise.all([loadHarnessSessions(true), loadExternalData(), refreshOverview()]);
+  const list = harnessSessionsForActive();
+  if (options.sessionId !== undefined) {
+    state.harnessSession = options.sessionId;
+  } else if (!list.some((item) => item.id === state.harnessSession)) {
+    state.harnessSession = list[0]?.id ?? '';
+  }
+  state.wsCollapsed[wsKey(state.activeWs)] = false;
+  renderHarnessSidebar();
+  if (options.refreshPage !== false) {
+    if (state.module === 'harness') {
+      await openMessagePage(state.chatTarget);
+    } else if (state.module === 'workspaces') {
+      renderWorkspacesPage();
+    } else if (state.module === 'route') {
+      renderRouteResult();
+      await loadRouteBacktest();
+    }
+  }
+  setTopbar();
+  if (options.silentNotice !== true) toast(`已切换到 ${workspaceAlias() || state.activeWs}`);
+  return true;
+}
+
+async function afterWorkspaceListMutation(payload: WorkspacesResponse, notice?: string): Promise<void> {
+  const previousActive = state.activeWs;
+  state.workspaces = payload.items ?? [];
+  state.candidates = payload.candidates ?? [];
+  state.activeWs = payload.active ?? (state.workspaces[0]?.path ?? '');
+  const activeChanged = wsKey(previousActive) !== wsKey(state.activeWs) || previousActive === '';
+  renderWsHeader();
+  renderWsMenu();
+  if (activeChanged) {
+    filePane.resetForWorkspace();
+    state.cache = {};
+    state.routeCards = {};
+    state.routeResult = null;
+    resetFriendsState();
+    await fileTree.setWorkspace(state.activeWs, workspaceAlias());
+  }
+  await Promise.all([loadHarnessSessions(false), loadExternalData(), refreshOverview()]);
+  if (state.module === 'harness') {
+    await openMessagePage(state.chatTarget);
+  } else if (state.module === 'workspaces') {
+    renderWorkspacesPage();
+  } else if (state.module === 'route') {
+    renderRouteResult();
+    await loadRouteBacktest();
+  }
+  setTopbar();
+  if (notice !== undefined) toast(notice);
+}
+
+async function addWorkspaceFromInput(): Promise<void> {
+  const input = qs<HTMLInputElement>('#wsPathInput');
+  if (input === null) return;
+  const raw = input.value.trim();
+  if (raw.length === 0) {
+    toast('请输入目录绝对路径');
+    input.focus();
+    return;
+  }
+  const res = await apiAddWorkspace(raw);
+  if (!res.ok || res.data === undefined) {
+    toast(res.error ?? '纳管失败');
+    return;
+  }
+  input.value = '';
+  const active = state.workspaces.find((item) => wsKey(item.path) === wsKey(res.data?.active ?? ''))?.alias;
+  await afterWorkspaceListMutation(res.data, `已纳管 ${workspaceAlias(res.data?.active ?? '') || active || raw}`);
+}
+
+async function adoptWorkspace(path: string): Promise<void> {
+  const res = await apiAddWorkspace(path);
+  if (!res.ok || res.data === undefined) {
+    toast(res.error ?? '纳管失败');
+    return;
+  }
+  await afterWorkspaceListMutation(res.data, `已纳管 ${workspaceAlias(res.data.active ?? path) || path}`);
+}
+
+async function removeWorkspace(path: string): Promise<void> {
+  const res = await apiRemoveWorkspace(path);
+  if (!res.ok || res.data === undefined) {
+    toast(res.error ?? '移除失败');
+    return;
+  }
+  await afterWorkspaceListMutation(res.data, '已移除工作区');
+}
+
+async function loadInitialWorkspaces(): Promise<void> {
+  const res = await apiWorkspaces();
+  if (res.ok && res.data !== undefined) {
+    state.workspaces = res.data.items ?? [];
+    state.candidates = res.data.candidates ?? [];
+    state.activeWs = res.data.active ?? (state.workspaces[0]?.path ?? '');
+  } else {
+    state.workspaces = [];
+    state.candidates = [];
+    state.activeWs = '';
+    toast(res.error ?? '加载工作区失败');
+  }
+  renderWsHeader();
+  renderWsMenu();
+}
+
+// ============================================================================
+// 外部工作区页面
+// ============================================================================
+
+function renderWorkspacesPage(): void {
+  const box = qs<HTMLElement>('#extWorkspaceList');
+  if (box === null) return;
+  box.innerHTML = AGENTS.map((agent) => {
+    const data = state.externalData[agent];
+    const entries = data.groups ?? [];
+    const totalSessions = entries.reduce((sum, group) => sum + (group.sessions?.length ?? 0), 0);
+    let body = '';
+    if (data.loading) body = '<div class="ext-empty">加载中…</div>';
+    else if (data.error) body = `<div class="ext-empty">${esc(data.error)}</div>`;
+    else if (entries.length === 0) body = '<div class="ext-empty">该 Harness 暂无外部工作区记录</div>';
+    else {
+      body = entries.map((group) => {
+        const key = `${agent}|${wsKey(group.workspace)}`;
+        const collapsed = Boolean(state.extCollapsed[key]);
+        const sessions = group.sessions ?? [];
+        const sessionsHtml = collapsed ? '' : (sessions.length === 0
+          ? '<div class="ext-empty ext-empty-session">该工作区下暂无会话文件</div>'
+          : sessions.map((session) => `
+            <div class="wss-session ext-session">
+              <span class="wss-session-title">${esc(session.title)}</span>
+              <span class="wss-session-time">${esc(hhmm(session.updatedAt))}</span>
+            </div>`).join(''));
+        let actions = '';
+        if (group.active) {
+          actions = '<span class="pill accent-pill">当前</span>';
+        } else if (group.registered) {
+          actions = `<button class="btn-soft btn-xs" type="button" data-ws-set="${esc(group.workspace)}">切换</button>
+            <button class="icon-btn icon-btn-sm" type="button" data-ws-remove="${esc(group.workspace)}" title="移除纳管" aria-label="移除 ${esc(group.alias)}">${icon('x', 14)}</button>`;
+        } else {
+          actions = `<button class="btn-soft btn-xs" type="button" data-ws-adopt="${esc(group.workspace)}">纳管</button>`;
+        }
+        return `
+          <div class="ext-folder${collapsed ? ' collapsed' : ''}${group.active ? ' active' : ''}">
+            <div class="ext-ws-row">
+              <button class="ext-toggle" type="button" data-ext-group="${esc(key)}" aria-expanded="${!collapsed}" title="展开/折叠 ${esc(group.alias)} 的会话">
+                <span class="wss-chev">${icon(collapsed ? 'chevron-right' : 'chevron-down', 13)}</span>
+                ${icon('folder', 16)}
+                <span class="ext-ws-name">${esc(group.alias)}</span>
+              </button>
+              <code class="ext-ws-path">${esc(group.workspace)}</code>
+              ${group.registered ? '' : '<span class="pill muted-pill">未纳管</span>'}
+              <span class="ext-count">${sessions.length} 个会话</span>
+              <span class="ext-actions">${actions}</span>
+            </div>
+            ${collapsed ? '' : `<div class="wss-sessions ext-sessions">${sessionsHtml}</div>`}
+          </div>`;
+      }).join('');
+    }
+    return `
+      <section class="ext-harness" data-harness="${agent}">
+        <div class="ext-harness-head" style="--agent-color:${AGENT_COLORS[agent] ?? '#aaa'}">
+          <span class="ext-harness-dot"></span>
+          <h2>${esc(HARNESS_LABEL[agent] ?? agent)}</h2>
+          <span class="muted small">${entries.length} 个工作区 · ${totalSessions} 个会话</span>
+        </div>
+        <div class="ext-harness-body card">${body}</div>
+      </section>`;
+  }).join('');
+}
+
+// ============================================================================
+// 路由推荐页面
+// ============================================================================
+
+function renderRouteResult(): void {
+  const wrap = qs<HTMLElement>('#routeResult');
+  if (wrap === null) return;
+  const result = state.routeResult;
+  if (result === null) {
+    wrap.innerHTML = '';
+    return;
+  }
+  const recommendation = result.recommendation;
+  const scores = result.scores ?? [];
+  wrap.innerHTML = `
+    <div class="card route-result">
+      <div class="rr-head">
+        <span class="pill accent-pill">推荐</span>
+        <h2>${recommendation ? esc(recommendation) : '数据不足'}</h2>
+        ${recommendation && scores.length > 0 ? `<span class="muted">${Math.round((scores[0]?.score ?? 0) * 100)} 分</span>` : ''}
+      </div>
+      <div class="score-list">
+        ${scores.map((score) => {
+          const value = Math.max(0, Math.min(100, Math.round(score.score * 100)));
+          const color = AGENT_COLORS[score.agent] ?? '#ccc';
+          return `
+            <div class="score-item" style="--agent-color:${color}">
+              <div class="score-top">
+                <span class="agent-chip" style="--agent-color:${color}">${esc(score.agent)}</span>
+                <b>${value}</b>
+              </div>
+              <div class="bar"><i style="width:${value}%"></i></div>
+              <ul>${(score.reasons ?? []).map((reason) => `<li>${esc(reason)}</li>`).join('')}</ul>
+            </div>`;
+        }).join('')}
+      </div>
+      ${(result.skipped ?? []).length > 0 ? `<div class="route-note">跳过：${result.skipped.map((item) => `${esc(item.agent)} · ${esc(item.reason)}`).join('；')}</div>` : ''}
+      ${result.note ? `<div class="route-note">${esc(result.note)}</div>` : ''}
+      <div class="route-note">任务：${esc(result.task)}</div>
+    </div>`;
+}
+
+function renderRouteBacktest(): void {
+  const wrap = qs<HTMLElement>('#routeBacktest');
+  if (wrap === null) return;
+  const backtest = state.routeBacktest;
+  if (backtest === null) {
+    wrap.innerHTML = '<div class="card backtest-card"><div class="card-head"><h3>回测</h3></div><p class="muted small" style="margin:0">加载中…</p></div>';
+    return;
+  }
+  if (!backtest.evaluable) {
+    const agents = (backtest.agents ?? []).map((agent) => esc(agent)).join('、');
+    wrap.innerHTML = `
+      <div class="card backtest-card">
+        <div class="card-head"><h3>回测</h3><span class="pill muted-pill">不可评估</span></div>
+        <p class="muted small" style="margin:0 0 6px">${esc(backtest.reason ?? '候选工具不足，无法评估区分度')}</p>
+        ${agents ? `<p class="muted small" style="margin:0">具备历史数据的工具：${agents}</p>` : ''}
+      </div>`;
+    return;
+  }
+  const overall = Math.round((backtest.overall ?? 0) * 100);
+  const rows = (backtest.perAgent ?? []).map((item) => `
+    <div class="muted small" style="display:flex;justify-content:space-between;padding:2px 0">
+      <span>${esc(item.agent)}</span><span>${Math.round(item.rate * 100)}%（${item.matched}/${item.total}）</span>
+    </div>`).join('');
+  wrap.innerHTML = `
+    <div class="card backtest-card">
+      <div class="card-head"><h3>回测</h3><span class="pill muted-pill">样本内</span></div>
+      <div class="stat-row">
+        <div class="stat"><b>${overall}%</b><span>总体命中率</span></div>
+        <div class="stat"><b>${backtest.sample ?? 0}</b><span>样本任务</span></div>
+      </div>
+      ${rows}
+      ${backtest.note ? `<p class="muted small" style="margin:8px 0 0">${esc(backtest.note)}</p>` : ''}
+    </div>`;
+}
+
+async function loadRouteBacktest(): Promise<void> {
+  const res = await apiRouteBacktest(state.activeWs);
+  if (res.ok && res.data !== undefined) {
+    state.routeBacktest = res.data;
+  } else {
+    state.routeBacktest = { ok: false, evaluable: false, reason: res.error ?? '回测加载失败' };
+  }
+  renderRouteBacktest();
+}
+
+async function loadRoutePage(): Promise<void> {
+  state.routeBacktest = null;
+  renderRouteBacktest();
+  renderRouteResult();
+  await loadRouteBacktest();
+}
+
+async function runRouteQuery(): Promise<void> {
+  const input = qs<HTMLTextAreaElement>('#routeTask');
+  if (input === null) return;
+  const task = input.value.trim();
+  if (task.length === 0) {
+    toast('请输入任务描述');
+    input.focus();
+    return;
+  }
+  const res = await apiRoute(state.activeWs, task);
+  if (!res.ok || res.data === undefined) {
+    toast(res.error ?? '推荐失败');
+    return;
+  }
+  state.routeResult = res.data;
+  renderRouteResult();
+}
+
+// ============================================================================
+// 模块切换 / 刷新 / 轮询
+// ============================================================================
+
+function switchModule(id: ModuleId): void {
+  closeWsMenu();
+  if (id === 'settings') {
+    openSettingsModal('provider');
+    return;
+  }
+  if (id === 'harness') {
+    void openMessagePage('harness');
+    return;
+  }
+  state.module = id;
+  syncView();
+  if (id === 'route') void loadRoutePage();
+  else if (id === 'workspaces') renderWorkspacesPage();
+}
+
+async function refreshAll(): Promise<void> {
+  await loadInitialWorkspaces();
+  if (state.activeWs) {
+    await fileTree.setWorkspace(state.activeWs, workspaceAlias());
+  }
+  await Promise.all([loadHarnessSessions(true), loadExternalData(), refreshOverview()]);
+  if (state.module === 'harness' && state.chatTarget === 'harness') {
+    await loadHarnessMessages(state.harnessSession);
+  } else if (state.module === 'harness') {
+    const key = state.chatTarget === 'group' ? 'all' : state.chatTarget;
+    await loadExternalMessages(key);
+    renderThread();
+  } else if (state.module === 'route') {
+    await loadRouteBacktest();
+  } else if (state.module === 'workspaces') {
+    renderWorkspacesPage();
+  }
+  setTopbar();
+}
+
+let polling = false;
+
+async function pollTick(): Promise<void> {
+  if (polling || document.visibilityState !== 'visible') return;
+  polling = true;
+  try {
+    if (state.module === 'harness' && state.chatTarget !== 'harness') {
+      const key = state.chatTarget === 'group' ? 'all' : state.chatTarget;
+      await loadExternalMessages(key, true);
+      if (state.chatTarget === 'group') {
+        markSeenAgents(AGENTS);
+        renderFriends();
+      }
+    } else if (state.module === 'harness') {
+      await refreshOverview();
+    }
+  } finally {
+    polling = false;
+  }
+}
+
+// ============================================================================
+// 事件绑定
+// ============================================================================
+
+let filePane: ReturnType<typeof createFilePane>;
+let fileTree: ReturnType<typeof createFileTree>;
+
+function wireEvents(): void {
+  byId<HTMLElement>('collapseBtn').addEventListener('click', () => setCollapsed(true));
+  byId<HTMLElement>('expandBtn').addEventListener('click', () => setCollapsed(false));
+
+  // 工作区卡片下拉
+  byId<HTMLElement>('wsBtn').addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleWsMenu();
+  });
+  byId<HTMLElement>('wsMenu').addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target === null) return;
+    const option = target.closest<HTMLElement>('[data-ws-set]');
+    if (option !== null) {
+      const path = option.dataset.wsSet ?? '';
+      closeWsMenu();
+      if (path) void switchWorkspace(path);
+      return;
+    }
+    if (target.closest('.ws-menu-manage') !== null) {
+      closeWsMenu();
+      switchModule('workspaces');
+    }
+  });
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target === null || target.closest('#wsWrap') === null) closeWsMenu();
+  });
+
+  // 功能模块导航（含底部设置）
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target === null) return;
+    const nav = target.closest<HTMLElement>('[data-module]');
+    if (nav !== null) {
+      const id = nav.dataset.module as ModuleId | undefined;
+      if (id === 'harness' || id === 'route' || id === 'workspaces' || id === 'settings') switchModule(id);
+    }
+  });
+
+  // 侧栏折叠模块
+  byId<HTMLElement>('treeToggle').addEventListener('click', toggleTree);
+  byId<HTMLElement>('msgToggle').addEventListener('click', toggleMessagePassing);
+
+  // 左下「工作区」+ 号：切换到新会话页面
+  byId<HTMLElement>('harnessNewBtn').addEventListener('click', () => { void newHarnessSession(); });
+
+  // 新会话页：工作区选择弹层（ZCode 风格）
+  byId<HTMLButtonElement>('harnessWorkspaceChip').addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleHarnessWorkspaceMenu();
+  });
+  byId<HTMLElement>('harnessWorkspaceList').addEventListener('click', (event) => {
+    const item = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-draft-workspace]') : null;
+    if (item === null) return;
+    const path = item.dataset.draftWorkspace ?? '';
+    if (path === '') return;
+    state.draftWorkspace = path;
+    closeHarnessWorkspaceMenu();
+    renderHarnessDraft();
+    renderHarnessSidebar();
+    updateComposerPlaceholder();
+    const input = qs<HTMLTextAreaElement>('#composerInput');
+    if (input !== null) input.focus();
+  });
+  const workspaceSearch = byId<HTMLInputElement>('harnessWorkspaceSearch');
+  workspaceSearch.addEventListener('input', () => {
+    state.harnessWorkspaceQuery = workspaceSearch.value;
+    renderHarnessWorkspaceMenu();
+  });
+  workspaceSearch.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      const first = byId<HTMLElement>('harnessWorkspaceList').querySelector<HTMLButtonElement>('.ws-picker-item');
+      if (first !== null) {
+        event.preventDefault();
+        first.click();
+      }
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeHarnessWorkspaceMenu();
+      byId<HTMLButtonElement>('harnessWorkspaceChip').focus();
+    }
+  });
+  byId<HTMLElement>('harnessWorkspaceManage').addEventListener('click', () => {
+    closeHarnessWorkspaceMenu();
+    switchModule('workspaces');
+  });
+
+  byId<HTMLElement>('wsSessionList').addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target === null) return;
+    const group = target.closest<HTMLElement>('[data-ws-group]');
+    if (group !== null) {
+      const path = group.dataset.wsGroup ?? '';
+      if (path) {
+        const key = wsKey(path);
+        state.wsCollapsed[key] = !state.wsCollapsed[key];
+        renderHarnessSidebar();
+      }
+      return;
+    }
+    const session = target.closest<HTMLElement>('[data-ws-session]');
+    if (session !== null) {
+      const id = session.dataset.wsSession ?? '';
+      if (id) void selectHarnessSession(id);
+    }
+  });
+  qs<HTMLElement>('#sbScroll')?.addEventListener('click', (event) => {
+    // 点击空白处不处理；保留事件冒泡给内部委托
+    void event;
+  });
+
+  // 消息传递好友列表
+  const friendList = byId<HTMLElement>('friendList');
+  friendList.addEventListener('click', (event) => {
+    const item = closest(event, '.chat-item');
+    if (item === null) return;
+    const key = item.dataset.chat ?? '';
+    if (key === 'group') void openMessagePage('group');
+    else if (isAgent(key)) void openMessagePage(key);
+  });
+  friendList.addEventListener('dblclick', (event) => {
+    const item = closest(event, '.chat-item');
+    if (item === null) return;
+    const key = item.dataset.chat ?? '';
+    if (key === '' || key === 'group') return;
+    if (key === 'datalens') {
+      toast('datalens 未接入：没有可切换的会话窗口');
+      return;
+    }
+    void apiFocus(key).then((res) => {
+      if (res.ok && res.data?.ok === true) {
+        toast(`已切到 ${key}${res.data.title ? ` · ${res.data.title}` : ''}`);
+      } else {
+        toast(res.status === 404 ? `${key} 未打开：${res.error ?? '未找到窗口'}` : res.error ?? '切换失败');
+      }
+    });
+  });
+
+  // 输入区
+  const input = byId<HTMLTextAreaElement>('composerInput');
+  input.addEventListener('input', () => {
+    autoGrow(input);
+    updateSendState();
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      void sendMessage();
+    }
+  });
+  byId<HTMLElement>('sendBtn').addEventListener('click', () => { void sendMessage(); });
+
+  // 模型选择：ZCode 风格弹层（左侧提供商，右侧模型与搜索）
+  const modelBtn = byId<HTMLButtonElement>('harnessModelBtn');
+  const providerList = byId<HTMLElement>('harnessProviderList');
+  const modelList = byId<HTMLElement>('harnessModelList');
+  const modelSearch = byId<HTMLInputElement>('harnessModelSearch');
+  modelBtn.addEventListener('click', () => { toggleHarnessModelMenu(); });
+  providerList.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-mp-provider]') : null;
+    if (target === null) return;
+    const id = target.dataset.mpProvider ?? '';
+    if (id === '') return;
+    state.harnessModelFocus = id;
+    state.harnessModelQuery = '';
+    modelSearch.value = '';
+    renderHarnessModelMenu();
+    modelSearch.focus({ preventScroll: true });
+  });
+  modelList.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-mp-model]') : null;
+    if (target === null || target.disabled) return;
+    const provider = target.dataset.mpProvider ?? '';
+    const model = target.dataset.mpModel ?? '';
+    void changeHarnessModel(provider, model);
+  });
+  modelSearch.addEventListener('input', () => {
+    state.harnessModelQuery = modelSearch.value;
+    renderHarnessModelMenu();
+  });
+  modelSearch.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      const first = modelList.querySelector<HTMLButtonElement>('.mp-model:not(:disabled)');
+      if (first !== null) {
+        event.preventDefault();
+        first.click();
+      }
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      closeHarnessModelMenu();
+      modelBtn.focus();
+    }
+  });
+
+  // 上下文/余额：ZCode 风格圆环，悬停展开，点击固定
+  const contextWrap = byId<HTMLElement>('harnessContextWrap');
+  contextWrap.addEventListener('mouseenter', () => { openHarnessContext(); });
+  contextWrap.addEventListener('mouseleave', () => { scheduleHarnessContextClose(); });
+  byId<HTMLButtonElement>('harnessContextBtn').addEventListener('click', () => { toggleHarnessContextPinned(); });
+  byId<HTMLButtonElement>('harnessBalance').addEventListener('click', (event) => {
+    event.stopPropagation();
+    const panel = qs<HTMLElement>('#harnessContextPanel');
+    if (panel === null) return;
+    if (panel.hidden) openHarnessContext(true);
+    else closeHarnessContext();
+  });
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target === null) return;
+    if (state.harnessModelMenuOpen && target.closest('#harnessModelPicker') === null) closeHarnessModelMenu();
+    if (state.harnessWorkspaceMenuOpen && target.closest('#harnessWorkspaceWrap') === null) closeHarnessWorkspaceMenu();
+    if (state.harnessContextPinned && target.closest('#harnessContextWrap') === null) closeHarnessContext();
+  });
+  byId<HTMLElement>('harnessApproval').addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target.closest('[data-approval-decision]') : null;
+    if (target === null) return;
+    const decision = target.getAttribute('data-approval-decision');
+    if (decision === 'allowed-once' || decision === 'always' || decision === 'rejected') void submitHarnessApproval(decision);
+  });
+  byId<HTMLElement>('harnessStatus').addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target.closest('[data-cancel-run]') : null;
+    if (target !== null) void cancelHarnessRun();
+  });
+  byId<HTMLElement>('targetChip').addEventListener('click', () => {
+    if (state.chatTarget === 'harness') {
+      toast('当前为本软件 Harness 页面，消息由内置 agent 执行');
+      return;
+    }
+    const index = AGENTS.indexOf(state.target);
+    state.target = AGENTS[(index + 1) % AGENTS.length] ?? 'workbuddy';
+    updateTargetChip();
+    toast(`发送对象切换为 @${state.target}`);
+  });
+  byId<HTMLElement>('routeBtn').addEventListener('click', () => { void showComposerRoute(); });
+
+  // 空态返回群聊
+  byId<HTMLElement>('stream').addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target !== null && target.closest('[data-action="back-group"]') !== null) void openMessagePage('group');
+  });
+
+  // 消息定位轨
+  byId<HTMLElement>('minimap').addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target === null) return;
+    const dot = target.closest<HTMLElement>('.mm-dot');
+    if (dot === null) return;
+    const jump = dot.dataset.jump ?? '';
+    const element = document.getElementById(jump);
+    if (element !== null) element.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    qsa<HTMLElement>('.mm-dot', byId<HTMLElement>('minimap')).forEach((item) => item.classList.toggle('on', item === dot));
+  });
+  byId<HTMLElement>('stream').addEventListener('scroll', highlightMinimap);
+
+  // 外部工作区页面
+  const extList = byId<HTMLElement>('extWorkspaceList');
+  extList.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target === null) return;
+    const groupButton = target.closest<HTMLElement>('[data-ext-group]');
+    if (groupButton !== null) {
+      const key = groupButton.dataset.extGroup ?? '';
+      if (key) {
+        state.extCollapsed[key] = !state.extCollapsed[key];
+        renderWorkspacesPage();
+      }
+      return;
+    }
+    const switchButton = target.closest<HTMLElement>('[data-ws-set]');
+    if (switchButton !== null) {
+      const path = switchButton.dataset.wsSet ?? '';
+      if (path) void switchWorkspace(path);
+      return;
+    }
+    const removeButton = target.closest<HTMLElement>('[data-ws-remove]');
+    if (removeButton !== null) {
+      const path = removeButton.dataset.wsRemove ?? '';
+      if (path) void removeWorkspace(path);
+      return;
+    }
+    const adoptButton = target.closest<HTMLElement>('[data-ws-adopt]');
+    if (adoptButton !== null) {
+      const path = adoptButton.dataset.wsAdopt ?? '';
+      if (path) void adoptWorkspace(path);
+    }
+  });
+  byId<HTMLElement>('wsAddBtn').addEventListener('click', () => { void addWorkspaceFromInput(); });
+  byId<HTMLInputElement>('wsPathInput').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') void addWorkspaceFromInput();
+  });
+
+  // 路由推荐
+  byId<HTMLElement>('routeRun').addEventListener('click', () => { void runRouteQuery(); });
+
+  // 设置弹窗：右上角关闭、遮罩点击关闭、左侧模块切换
+  byId<HTMLElement>('settingsClose').addEventListener('click', closeSettingsModal);
+  byId<HTMLElement>('settingsModal').addEventListener('click', (event) => {
+    if (event.target === event.currentTarget) closeSettingsModal();
+  });
+  byId<HTMLElement>('settingsNavList').addEventListener('click', (event) => {
+    const target = closest(event, '[data-settings-section]');
+    if (target !== null) selectSettingsModalSection(target.dataset.settingsSection ?? '');
+  });
+
+  // 全局快捷键
+  document.addEventListener('keydown', (event) => {
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && !event.shiftKey && (event.key === 'b' || event.key === 'B')) {
+      event.preventDefault();
+      setCollapsed(!state.collapsed);
+      return;
+    }
+    if (mod && event.key === ',') {
+      event.preventDefault();
+      switchModule('settings');
+      return;
+    }
+    if (mod && (event.key === 's' || event.key === 'S')) {
+      if (filePane.isOpen()) {
+        event.preventDefault();
+        void filePane.save();
+      }
+      return;
+    }
+    if (mod && (event.key === 'e' || event.key === 'E')) {
+      if (filePane.isOpen() && filePane.toggleMode()) event.preventDefault();
+      return;
+    }
+    if (event.key === 'Escape') {
+      const settingsModal = qs<HTMLElement>('#settingsModal');
+      if (settingsModal !== null && !settingsModal.hidden) {
+        closeSettingsModal();
+        return;
+      }
+      closeWsMenu();
+      if (state.harnessModelMenuOpen) closeHarnessModelMenu();
+      if (state.harnessWorkspaceMenuOpen) closeHarnessWorkspaceMenu();
+      if (state.harnessContextPinned) closeHarnessContext();
+    }
+  });
+
+  window.addEventListener('beforeunload', (event) => {
+    if (!filePane.hasDirty()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+}
+
+// ============================================================================
+// 初始化
+// ============================================================================
+
+function initIcons(): void {
+  byId<HTMLElement>('collapseBtn').innerHTML = icon('panel-left', 18);
+  byId<HTMLElement>('expandBtn').innerHTML = icon('panel-left', 18);
+  byId<HTMLElement>('wsChev').innerHTML = icon('chevron-down', 15);
+  byId<HTMLElement>('harnessModelChev').innerHTML = icon('chevron-down', 14);
+  byId<HTMLElement>('sendBtn').innerHTML = icon('arrow-up', 18);
+  byId<HTMLElement>('routeBtn').innerHTML = `${icon('route', 14)}<span>推荐</span>`;
+  byId<HTMLElement>('wbSaveBtn').innerHTML = `${icon('save', 14)}<span>保存</span>`;
+  byId<HTMLElement>('filePaneClose').innerHTML = icon('x', 16);
+  byId<HTMLElement>('settingsClose').innerHTML = icon('x', 17);
+  byId<HTMLElement>('harnessNewBtn').innerHTML = icon('plus', 14);
+  byId<HTMLElement>('harnessWorkspaceIco').innerHTML = icon('folder', 14);
+  byId<HTMLElement>('harnessWorkspaceChev').innerHTML = icon('chevron-down', 14);
+  byId<HTMLElement>('harnessWorkspaceManage').innerHTML = `${icon('folders', 14)}<span>管理工作区…</span>`;
+  byId<HTMLElement>('settingsNav').innerHTML = `${icon('settings', 18)}<span class="nav-label">设置</span>`;
+  byId<HTMLElement>('treeToggle').innerHTML = `<span class="acc-chev">${icon('chevron-right', 14)}</span>${icon('folder', 16)}<span class="acc-label">文件树</span><span class="acc-meta" id="treeMeta"></span>`;
+  byId<HTMLElement>('msgToggle').innerHTML = `<span class="acc-chev">${icon('chevron-right', 14)}</span>${icon('message', 16)}<span class="acc-label">消息传递</span><span class="acc-meta" id="msgMeta"></span>`;
+}
+
+async function init(): Promise<void> {
+  captureToken();
+  renderModuleNav();
+  initIcons();
+  state.seen = readSeen();
+  state.modelUsage = readModelUsage();
+  initFriendsState();
+
+  fileTree = createFileTree(byId<HTMLElement>('fileTreeBody'), {
+    onOpenFile: (path) => { void filePane.openFile(path); },
+    onError: (message) => toast(message),
+  });
+  filePane = createFilePane({
+    getWorkspace: () => state.activeWs,
+    getWorkspaceAlias: () => workspaceAlias(),
+    onActiveFileChange: (path) => fileTree.setActiveFile(path),
+  });
+
+  renderSettingsPage(byId<HTMLElement>('settingsList'));
+  bindSettingsPage(byId<HTMLElement>('settingsList'), (key, value) => {
+    if (key === 'sidebarOpen') setCollapsed(value !== true);
+  });
+  enhanceSelects(byId<HTMLElement>('settingsList'));
+  renderSettingsModalNav();
+  selectSettingsModalSection('provider');
+  applySettings();
+  if (getSetting('sidebarOpen') === false) setCollapsed(true);
+
+  providerSettings = new ProviderSettings(byId<HTMLElement>('providerSettings'), {
+    toast,
+    onChange: (catalog) => { applyHarnessCatalog(catalog); },
+    onAccount: (providerId, account) => {
+      if (providerId === chromeProviderId()) {
+        state.harnessAccount = account;
+        state.harnessAccountLoading = false;
+        renderHarnessChrome();
+      }
+    },
+  });
+  await providerSettings.refresh();
+
+  wireEvents();
+  updateTargetChip();
+  updateComposerPlaceholder();
+  applyAccordions();
+
+  await loadInitialWorkspaces();
+  if (state.activeWs) await fileTree.setWorkspace(state.activeWs, workspaceAlias());
+  await Promise.all([loadHarnessSessions(false), loadExternalData(), refreshOverview()]);
+  renderHarnessSidebar();
+  renderFriends();
+  renderThread();
+  renderWorkspacesPage();
+  renderRouteResult();
+  renderRouteBacktest();
+
+  const startModule = String(getSetting('startModule') ?? 'harness');
+  if (startModule === 'route' || startModule === 'workspaces') {
+    state.module = startModule;
+    syncView();
+    if (startModule === 'route') void loadRoutePage();
+    else renderWorkspacesPage();
+  } else {
+    state.module = 'harness';
+    state.chatTarget = 'harness';
+    syncView();
+    if (state.harnessSession === '') await enterHarnessDraft();
+  }
+  window.setInterval(() => { void pollTick(); }, 3000);
+}
+
+void init();

@@ -7,7 +7,84 @@
 import * as domain$0 from "../domain/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as harness$0 from "../harness/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as workspace$0 from "../workspace/models.js";
+
+/**
+ * ExternalSessionSummary 是外部工作区页里的一条会话摘要。
+ * @typedef {Object} ExternalSessionSummary
+ * @property {string} id
+ * @property {string} title
+ * @property {string} updatedAt
+ */
+
+/**
+ * ExternalWorkspaceGroup 是一个外部工作区及其会话摘要。
+ * @typedef {Object} ExternalWorkspaceGroup
+ * @property {string} workspace
+ * @property {string} alias
+ * @property {boolean} registered
+ * @property {boolean} active
+ * @property {ExternalSessionSummary[] | null} sessions
+ */
+
+/**
+ * ExternalWorkspacesPayload 是 GET /external/workspaces 的响应体。
+ * @typedef {Object} ExternalWorkspacesPayload
+ * @property {boolean} ok
+ * @property {string} harness
+ * @property {ExternalWorkspaceGroup[] | null} groups
+ */
+
+/**
+ * HarnessSessionDetail 是单个会话详情（摘要字段 + messages）。
+ * @typedef {Object} HarnessSessionDetail
+ * @property {string} id
+ * @property {string} workspace
+ * @property {string} title
+ * @property {string} createdAt
+ * @property {string} updatedAt
+ * @property {string} preview
+ * @property {number} messageCount
+ * @property {harness$0.Message[] | null} messages
+ */
+
+/**
+ * HarnessSessionPayload 是新建 / 读取 / 追加消息的响应体。
+ * @typedef {Object} HarnessSessionPayload
+ * @property {boolean} ok
+ * @property {HarnessSessionDetail} session
+ */
+
+/**
+ * HarnessSessionSummary 是列表里的会话摘要。
+ * @typedef {Object} HarnessSessionSummary
+ * @property {string} id
+ * @property {string} workspace
+ * @property {string} title
+ * @property {string} createdAt
+ * @property {string} updatedAt
+ * @property {string} preview
+ * @property {number} messageCount
+ */
+
+/**
+ * HarnessSessionsPayload 是 GET /harness/sessions 的响应体。
+ * @typedef {Object} HarnessSessionsPayload
+ * @property {boolean} ok
+ * @property {string | null} active
+ * @property {HarnessWorkspaceGroup[] | null} groups
+ */
+
+/**
+ * HarnessWorkspaceGroup 是按工作区分组的会话列表项。
+ * @typedef {Object} HarnessWorkspaceGroup
+ * @property {string} workspace
+ * @property {string} alias
+ * @property {HarnessSessionSummary[] | null} sessions
+ */
 
 /**
  * MessagesPayload 是 /messages 的响应体。

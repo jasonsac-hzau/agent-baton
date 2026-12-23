@@ -12,7 +12,10 @@
 | 读三工具会话（workbuddy / dsh / datalens） | ✅ Go 版已与 Node 基准逐字段对拍一致 |
 | 工作区：自动发现、纳管、切换、多工作区并行 | ✅ |
 | 聊天界面：好友列表 / 群聊 / 定位轨 / `since` 增量 | ✅ 稳态增量 ≈ 450 B / 8 ms |
-| 工作台：文件树、编辑器内核（P0–P10）、预览、Markdown | ✅ 前端 `.ts` 源码 → `tsc` 产出，类型检查 0 错误 |
+| 界面：侧栏（文件树 / 消息传递 / 功能模块 / 工作区与会话）+ 消息互动区 + 右侧文件面板 | ✅ ChatGPT 风格新布局（`.ts` 源码 → `tsc`） |
+| 本软件 Harness 工作区与会话 | ✅ 本地持久化 `~/.baton/harness/sessions/`，`/harness/sessions*` |
+| 外部工作区 | ✅ 按 Harness 分类，`/external/workspaces` 提供工作区→会话摘要 |
+| 时间线 / 轮次 | 前端不单列页面（信息在群聊中体现）；后端 `/timeline` `/turns` 保留 |
 | 文件读写（含 `ifMtime` 冲突检测） | ✅ |
 | 窗口聚焦：双击好友把目标工具切到前台 | ✅ 原生 Win32（原 Python 插件已退役） |
 | 发送 | ⚠️ 仅剪贴板（目标应用丢弃一切合成输入，见 ADR-016/030） |
@@ -92,6 +95,6 @@ prototype/               早期静态原型，视觉基准
 
 - [`docs/01-plan/PROJECT-PLAN.md`](docs/01-plan/PROJECT-PLAN.md) — 定位、已定决策、语言分工
 - [`docs/10-architecture/ARCHITECTURE.md`](docs/10-architecture/ARCHITECTURE.md) — 单进程架构、数据流
-- [`docs/20-spec/API.md`](docs/20-spec/API.md) — 16 个方法-路由对（含 `since` 增量契约）
+- [`docs/20-spec/API.md`](docs/20-spec/API.md) — 21 个方法-路由对（含 `since` 增量契约、Harness 会话与外部工作区摘要）
 - [`docs/40-decisions/DECISIONS.md`](docs/40-decisions/DECISIONS.md) — 30 条 ADR，含已否决方案
 - [`docs/50-design/EDITOR-CORE.md`](docs/50-design/EDITOR-CORE.md) — 编辑器内核（P0–P10 全部完成）

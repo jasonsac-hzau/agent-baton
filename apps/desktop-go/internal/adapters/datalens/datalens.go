@@ -181,6 +181,25 @@ type WorkspaceTrace struct {
 	LastActiveMS int64
 }
 
+// ListSessions 列出某工作区下的全部会话，按 mtime 降序。
+func ListSessions(root string) []Session {
+	target := normalizePath(root)
+	out := make([]Session, 0, 8)
+	for _, item := range listBuckets(SessionsRoot()) {
+		if item.workspace == "" || normalizePath(item.workspace) != target {
+			continue
+		}
+		out = append(out, sessionsInBucket(item)...)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].MtimeMS == out[j].MtimeMS {
+			return out[i].SessionID > out[j].SessionID
+		}
+		return out[i].MtimeMS > out[j].MtimeMS
+	})
+	return out
+}
+
 // ListWorkspaces 列出所有带工作区的桶（供工作区发现）。
 func ListWorkspaces() []WorkspaceTrace {
 	all := listBuckets(SessionsRoot())

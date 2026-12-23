@@ -3,9 +3,9 @@
 | 项 | 内容 |
 | --- | --- |
 | 文档编号 | BATON-ARC-001 |
-| 版本 | **V3.0**（单进程架构，取代 V2.0 三进程） |
+| 版本 | **V3.3**（单进程架构 + Harness agent 运行时 + 多来源模型配置） |
 | 状态 | 生效 |
-| 最后更新 | 2026-12-14 |
+| 最后更新 | 2026-12-21 |
 | 依赖文档 | `../01-plan/PROJECT-PLAN.md`、`../20-spec/API.md`、`../40-decisions/DECISIONS.md` |
 
 > V2.0 描述的是「Tauri 壳 + Node sidecar + 适配器插件」三进程模型。ADR-029 之后
@@ -38,6 +38,7 @@
 │  │ 读取层  adapters/{workbuddy,dsh,datalens}           │  │
 │  │ 投影层  domain/{messages,timeline,turns,route}      │  │
 │  │ 状态层  workspace/{registry,discover,markers}       │  │
+│  │        harness/sessions（~/.baton/harness/*.json）  │  │
 │  │ 文件层  server/fs（沙箱 + ifMtime）                  │  │
 │  │ 系统层  winfocus（EnumWindows / SetForegroundWindow）│  │
 │  └────────────────────────────────────────────────────┘  │
@@ -91,6 +92,16 @@ Wails v3 的窗口会进入「已请求关闭」状态，之后 `Show()` 不生�
 **保真手段**：`scripts/dump-golden.mjs` 用合成 fixture（`testdata/sessions/`）生成
 10 个端点的 golden 快照（时间戳/路径/游标/mtime 归一），Go 侧 `golden_test.go` 逐字段对拍。
 
+**外部工作区与会话摘要**：`GET /api/v1/external/workspaces?harness=` 在工作区发现（注册表 ∪
+`workspace.Discover()`）之上，按 harness 列出工作区及最近会话摘要（标题/更新时间）；
+适配器补 `ListSessions` / 标题提取，服务层按 `path+mtime+size` 缓存摘要，单工作区最多 50 条（ADR-034）。
+
+**本软件 Harness 会话**：`GET/POST /api/v1/harness/sessions` 与 `/harness/sessions/messages`
+读写 `~/.baton/harness/sessions/<id>.json`（原子写）；会话按工作区分组，跨工作区点击会话走
+`POST /workspaces/active` 切换后再读消息与文件树（ADR-033）。
+
+**前端不单列时间线/轮次页面**：其信息在「消息传递 · 群聊」中体现；`/timeline`、`/turns` 接口保留。
+
 ## 5 写入路径
 
 **只剩剪贴板**（ADR-030）：
@@ -101,6 +112,9 @@ Wails v3 的窗口会进入「已请求关闭」状态，之后 `Show()` 不生�
 
 目标应用丢弃合成输入的实测结论见 ADR-016。ACP / dsh Web 两条投递通道的代码保留在
 `experiments/node-legacy`（默认关闭，`BATON_ENABLE_ACP=1` 才启用），作为将来编排层的参考实现。
+
+本软件 Harness 会话页的发送同样只复制剪贴板：`POST /api/v1/harness/sessions/messages` 只把用户
+消息写入本地会话文件（用于界面展示与持久化），不调用模型、不生成助手回复。
 
 ## 6 文件面与安全边界
 
@@ -137,3 +151,39 @@ gitignore）+ `go build -tags assets`。不带 tag 的 `go build` 走桩实现�
 | SQLite Board / 事实层 | 作废（控制台从未使用，ADR-029 删除） |
 | 读取层字段映射（`EVENT-MODEL.md`） | **继续有效**，Go 侧逐条移植 |
 | 工作区三级判定（`WORKSPACE.md`） | **继续有效** |
+
+## 9 Harness agent 运行时（V3.2，2026-12-21）
+
+本软件 Harness 在单进程内新增 agent 运行时（`internal/agent/*`），由 `server.Service.Agent`（`*loop.Runner`）持有：
+
+| 包 | 职责 |
+| --- | --- |
+| `agent/event` | append-only JSONL 事件日志（`<sessionId>.events.jsonl`）、schema 校验、用量汇总 |
+| `agent/provider` | ModelProvider 抽象 + OpenAI-compatible `/chat/completions` 流式实现（重试/错误分类/usage） |
+| `agent/context` | L0–L7 分层装配（AGENTS.md 层级 + override、记忆 pin/索引/selector、技能目录、动态状态、历史派生）与 token 估算 |
+| `agent/loop` | Turn/Step 状态机、输入队列（followup/steer/inject）、取消、预算、压缩钩子、订阅广播、审批事件、Explore 子代理调度 |
+| `agent/tool` / `agent/tools` | 工具 schema 校验、规范化输出/错误、截断+spill、并行调度；13 个工具（10 首版 + skill/memory_recall/explore） |
+| `agent/compact` | 微压缩/剪枝、摘要检查点（epoch）、溢出阶梯（prune→summary→trim→fresh reset→fail）、熔断 |
+| `agent/policy` / `agent/sandbox` | 权限模式、exec policy（可执行文件身份 + argv 前缀 + 项目只收紧）、审批 broker、沙箱路径检查与提权重试 |
+| `agent/memory` / `agent/skills` / `agent/subagent` | 记忆加载/选择/召回、技能目录/按需加载、只读 Explore |
+| `agent/eval` + `testdata/agent/eval/tasks.json` | 20 个评估任务 schema（离线校验；真实 provider 评测待跑） |
+
+数据流：前端 `harness-agent.ts` 调用 `POST /harness/sessions/run` 启动 turn → loop 写入事件日志、调用 provider、按 Gate 执行工具并广播事件 → 前端通过 `GET /harness/sessions/events?follow=1`（SSE，失败降级轮询）渲染流式文本/工具卡片/审批/状态；旧会话投影继续写回 `<id>.json` 供列表与旧接口使用。桌面端：旧会话/消息接口走 Wails bindings，新 agent 接口由 `NewAssetHandler` 同源 HTTP 分发（无 token，与 `/fs/*` 同级信任边界）；浏览器（`baton serve`）全部走 Bearer 鉴权 HTTP。
+
+模型配置：`BATON_HARNESS_MODEL`、`BATON_HARNESS_BASE_URL`、`BATON_HARNESS_API_KEY`（本地 base URL 可免 key），未配置时 `/run` 返回 400 并提示；`BATON_HARNESS_MODE` 可设默认权限模式（默认 `guarded`）。
+
+### 9.1 多来源模型配置与账户信息（V3.5，2026-12-22 Codex 风格分层 + 模型发现）
+
+- `internal/agent/providers.Manager` 管理 14 个内置预设（新增 `opencode-go`：`https://opencode.ai/zen/go/v1`，支持 OpenAI-compatible/Anthropic 与 `/usage` 订阅额度）+ 自定义提供商：传输/模型配置写入 `~/.baton/harness/providers.json` v2（`envKey/envKeyInstructions/headers/envHeaders/timeoutMs/modelMeta`，0600，不含明文 key）；本地 API Key 独立写入 `~/.baton/harness/auth.json`（v1，0600，原子写）；旧版 `providers.json` 的 `apiKey` 读取兼容并在下一次更新迁移。
+- 凭据优先级：`auth.json` 保存（`keySource=settings`）> 显式 `envKey`（替代预设环境变量列表）> 预设环境变量（`OPENAI_API_KEY`/`ANTHROPIC_API_KEY`/`DEEPSEEK_API_KEY`/`OPENCODE_API_KEY` 等）> 外部 CLI 配置（`~/.codex/auth.json`、`~/.claude/settings.json`）；HTTP 仅返回脱敏 `keyMasked/keySource/credentialSaved`。
+- `Provider` 路由：OpenAI-compatible（`provider.OpenAI`）与 Anthropic Messages（`provider.Anthropic`），支持每提供商静态/环境请求头、超时与 OpenCode Go 会话头；`/harness/sessions/run` 接受 `provider`/`model`，loop 在 turn 启动时按模型目录解析并固化 `contextWindow/maxOutputTokens`（用于可用窗口、压缩阈值与请求 `max_tokens`），运行中改配置只影响后续 turn。
+- 模型目录与发现：`ProviderState.modelCatalog` 由 `models` + `modelMeta` 覆盖生成；`POST /harness/config/discover` 用候选配置/Key 请求 provider `/models`，过滤非聊天类型、返回 `ModelInfo`（含 contextWindow/maxOutputTokens）并完成连通测试；`ModelLimitsProvider` 让 loop 无需依赖具体 provider 包。
+- 新接口 `GET/PUT /harness/config`（`credential` 块独立；兼容旧 `provider.apiKey/clearKey`）、`POST /harness/config/discover`、`GET /harness/account`（API key 余额；订阅计划返回 `subscription.quotas` 各窗口剩余/重置时间；OpenCode Go 来自 `/usage`，x-codex 来自响应头）。
+- 前端：设置改为模态弹窗（`dropdown.ts` 统一原生 select 升级与自定义多选；左侧「模型与提供商」+ 通用分组，右侧详情，×/遮罩/Esc 关闭）；模型输入框自动检测模型目录、多选启用、当前模型下拉、连通测试；移除顶部标题栏（Wails 窗口改为 frameless，使用顶部拖拽条与侧栏头部拖动），输入区底部右侧依次为「余额/订阅已用额度 pill → 上下文回环 → 模型选择」+ 发送，最底部显示 `tok/s`。
+- 新会话草稿页（ADR-044）：左下模块标题简化为「工作区」（直接列 Baton Harness 纳管工作区及其会话），`+` 进入 ZCode 风格草稿页：居中问候 + 输入框，左下工作区选择 chip（搜索弹层），右侧模型选择器；草稿态隐藏上下文回环/余额/速率，发送时才切换工作区、创建 Harness 会话并以所选模型启动首轮。常用模型按 `localStorage` 运行次数排序并默认选中，可在菜单中改选任意已启用模型。
+
+### 9.2 记忆写入、提取与 dream（2026-12-22）
+
+- `internal/agent/memory` 新增 `store.go`（SaveEntry 原子写/密钥拦截/去重/AGENTS 去重/上限/索引）、`extract.go`（规则+可选 LLM 提取、`memory_save` 工具、ProcessTurn）、`dream.go`（确定性合并/过期/跨作用域去重/上限/索引重建 + 可选模型提案 `LLMDreamProposer` + `MaybeDream` 间隔节流）。
+- loop 在 turn 完成且用户消息命中长期记忆提示词时异步执行提取与自动 dream，发 `memory.saved` / `memory.dreamed`；新增 `Runner.WaitBackground()`。
+- 新接口 `POST /harness/memory/dream`（可选 useModel）；`memory_save` 工具按非只读工具走 plan/guarded/yolo 策略。

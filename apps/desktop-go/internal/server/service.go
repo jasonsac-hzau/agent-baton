@@ -3,9 +3,24 @@ package server
 import (
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
+	"strings"
+	"time"
 
+	"baton/internal/agent/compact"
+	"baton/internal/agent/context"
+	"baton/internal/agent/event"
+	"baton/internal/agent/loop"
+	"baton/internal/agent/memory"
+	"baton/internal/agent/policy"
+	"baton/internal/agent/providers"
+	"baton/internal/agent/skills"
+	"baton/internal/agent/subagent"
+	"baton/internal/agent/tool"
+	"baton/internal/agent/tools"
 	"baton/internal/domain"
+	"baton/internal/harness"
 	"baton/internal/shared/codes"
 	"baton/internal/winfocus"
 	"baton/internal/workspace"
@@ -22,11 +37,52 @@ import (
 // 注册表 active → Root。
 type Service struct {
 	Root string
+	// Agent 是内置 Harness 运行时（事件日志 + loop + provider + 工具/压缩/审批）。
+	Agent *loop.Runner
+	// Providers 管理多来源模型 key / 模型选择 / 余额与订阅信息。
+	Providers *providers.Manager
 }
 
 // NewService 构造业务服务；root 是缺省工作区（注册表为空时的兜底）。
 func NewService(root string) *Service {
-	return &Service{Root: root}
+	cfg := loop.DefaultConfig()
+	if raw := strings.TrimSpace(os.Getenv("BATON_HARNESS_MODE")); raw != "" {
+		cfg.Mode = raw
+	}
+	if raw := strings.ToLower(strings.TrimSpace(os.Getenv("BATON_HARNESS_MEMORY_EXTRACT"))); raw != "" {
+		cfg.MemoryExtractMode = raw
+	}
+	if raw := strings.TrimSpace(os.Getenv("BATON_HARNESS_MEMORY_DREAM_INTERVAL")); raw != "" {
+		if raw == "off" || raw == "0" {
+			cfg.MemoryDreamInterval = -1
+		} else if parsed, err := time.ParseDuration(raw); err == nil {
+			cfg.MemoryDreamInterval = parsed
+		}
+	}
+	mgr := providers.NewManager()
+	store := event.NewStore(harness.SessionsDir())
+	assembler := context.NewAssembler()
+	assembler.MemorySelector = &memory.ModelSelector{Provider: mgr, Model: cfg.Model, Timeout: 20 * time.Second}
+	runner := loop.NewRunner(mgr, store, assembler, cfg)
+	runner.Compactor = compact.NewEngine(store, mgr, compact.DefaultConfig())
+	registry := tool.NewRegistry()
+	if err := tools.RegisterAll(registry); err != nil {
+		// 内置工具注册失败属于编程错误，保留 nil 让 /run 报未初始化而不是静默降级
+		runner.Tools = nil
+	} else {
+		_ = skills.RegisterTool(registry)
+		_ = memory.RegisterRecallTool(registry)
+		_ = memory.RegisterSaveTool(registry)
+		_ = subagent.RegisterTool(registry)
+		registry.SetGate(policy.NewEngine(cfg.Mode))
+		runner.Approvals = policy.NewBroker(10 * time.Minute)
+		runner.Tools = registry
+		excluded := map[string]bool{"ask_user": true, "explore": true, "skill": true, "memory_recall": true}
+		runner.SubagentTools = registry.Filtered(func(t *tool.Tool) bool {
+			return t.ReadOnly && t.ConcurrencySafe && !excluded[t.Name]
+		})
+	}
+	return &Service{Root: root, Agent: runner, Providers: mgr}
 }
 
 // resolveArg 把显式传入的 workspace 解析成绝对路径；空串走缺省链。

@@ -3,14 +3,27 @@
 | 项 | 内容 |
 | --- | --- |
 | 文档编号 | BATON-SPEC-001 |
-| 版本 | V1.0 |
-| 状态 | 生效（2026-12-13 按实际实现重写） |
-| 最后更新 | 2026-12-13 |
+| 版本 | V1.6 |
+| 状态 | 生效（2026-12-22 新增模型目录探测/连通测试、OpenCode Go 与订阅额度） |
+| 最后更新 | 2026-12-22 |
 | 依赖文档 | `../10-architecture/ARCHITECTURE.md`、`../20-spec/EVENT-MODEL.md` |
 
 本文件是**当前实现**的契约，不是设计稿。与 `src/server/**`（Node 版）或迁移后的 `apps/desktop-go/internal/server/**` 冲突时，以本文件为准；需要偏离先改本文件。
 
 > **V1.0 的变更**：V0.1 里的事实层端点（`/projects` `/facts` `/stats` `/stream/:agent` `/events`）与 Adapter 接口从未在生产路径使用，随事实层一并作废，见 §4。旧文档只登记了 `/messages` 一条，其余 13 条处于「代码有、文档无」状态，这正是迁移期最大的风险来源。
+>
+> **V1.1 的变更**：新增本软件 Harness 会话接口 `/harness/sessions*`（ADR-033）与外部工作区摘要接口 `/external/workspaces`（ADR-034）；既有端点契约不变。前端不再单设时间线/轮次页面，但 `/timeline`、`/turns` 保留。
+>
+> **V1.2 的变更**：新增 Harness agent 运行接口 `/harness/sessions/run|events|cancel|input|usage` 与 `/harness/approvals`（ADR-035～038，§2.21）；旧 `/harness/sessions*` 语义不变；事件日志 `events.jsonl` 为事实来源，桌面端新接口由 AssetHandler 同源分发。
+>
+> **V1.3 的变更**：新增 `GET/PUT /harness/config`（多来源 key 自动检测、提供商/模型选择）与 `GET /harness/account`（API key 余额、订阅下次刷新时间）；`/sessions/run` 增加可选 `provider` 字段，事件增加 `provider/durationMs/tokensPerSecond/rateLimits/resetAt`（ADR-040，§2.22）。
+>
+> **V1.4 的变更**：新增 `POST /harness/memory/dream`、`memory_save` 工具、turn 后记忆提取（rules/hybrid）与自动 dream（ADR-041，§2.23）；事件新增 `memory.saved` / `memory.dreamed`。
+>
+> **V1.5 的变更**：按 Codex 风格重构模型设置（ADR-042，§2.22）：`providers.json` v2 只保存传输/模型配置（`envKey`、请求头、超时、`modelMeta`），凭据独立保存到 `auth.json`（旧版 `apiKey` 自动迁移）；`PUT /harness/config` 新增独立 `credential` 块；模型目录与上下文窗口/最大输出参与 turn 启动快照。
+>
+> **V1.6 的变更**：新增 `POST /harness/config/discover`（模型目录自动探测 + 连通测试）；新增 `opencode-go` 预设与 OpenCode Go `/usage` 订阅额度（`subscription.quotas`）；设置页改为弹窗并统一自定义下拉/多选控件，主界面新增订阅额度/余额与底部 token 速率展示（ADR-043）。
+
 
 ## 1 通用约定
 
@@ -64,7 +77,7 @@
 
 ## 2 端点清单
 
-14 条路径、16 个方法-路由对，全部在 `/api/v1` 下。
+17 条路径、21 个方法-路由对，全部在 `/api/v1` 下。
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
@@ -84,6 +97,11 @@
 | POST | `/focus` | 把目标智能体桌面窗口切到前台 |
 | GET | `/route` | 按历史表现推荐工具 |
 | GET | `/route/backtest` | 回测打分器（可评估性守卫） |
+| GET | `/harness/sessions` | 本软件 Harness：按注册表工作区分组的会话摘要 |
+| POST | `/harness/sessions` | 本软件 Harness：新建会话 |
+| GET | `/harness/sessions/messages` | 本软件 Harness：读取会话消息 |
+| POST | `/harness/sessions/messages` | 本软件 Harness：追加用户消息（只落库，不调用模型） |
+| GET | `/external/workspaces` | 外部工作区：按 Harness 分组的工作区与会话摘要 |
 
 **通用查询参数**：凡涉及文件系统的读视图都接受 `?workspace=<绝对路径>`；缺省时用注册表里的 active，再退到进程启动目录。路径不存在时返回 400。
 
@@ -193,6 +211,8 @@ GET /api/v1/turns?agent=workbuddy&limit=20&detail=<turnId>
 4. 会话文件可达 10MB 以上，服务端必须增量解析（按字节游标），暖态响应应在 10ms 内。
 
 > `Turn` 的完整字段定义见 `src/domain/turns.ts`（迁移后 `internal/domain/turns.go`），上面只列接口契约保证存在的字段。
+>
+> 前端当前不单列「时间线」「轮次」模块（相关信息在「消息传递 · 群聊」中体现）；这两个端点保留给 CLI / 调试与后续页面，契约不变。
 
 ### 2.5 GET /workspaces
 
@@ -355,6 +375,273 @@ GET /api/v1/route?task=实现一个导出功能
 ```
 
 可评估时返回 `{ ok, evaluable: true, overall, sample, perAgent: [{ agent, total, matched, rate }], note }`，`note` 必须声明这是样本内评估、偏乐观。
+
+### 2.17 GET /harness/sessions
+
+本软件 Harness 的会话列表，按注册表工作区分组（包含没有会话的工作区）：
+
+```jsonc
+{
+  "ok": true,
+  "active": "C:/sac/sac/sheep",
+  "groups": [{
+    "workspace": "C:/sac/sac/sheep",
+    "alias": "sheep",
+    "sessions": [{
+      "id": "hs-1766...-a1b2", "workspace": "C:/sac/sac/sheep",
+      "title": "排查三工具当前状态与待办", "createdAt": "...", "updatedAt": "...",
+      "preview": "把还没解决的并发修改…", "messageCount": 2
+    }]
+  }]
+}
+```
+
+**契约**：`groups` 覆盖注册表全部工作区（无会话时 `sessions: []`）；会话按 `updatedAt` 倒序；`active` 为注册表 active（可为 null）。存储位于 `~/.baton/harness/sessions/<id>.json`（ADR-033）。
+
+### 2.18 POST /harness/sessions
+
+Body：`{ "workspace": "C:/sac/sac/x" }`（可空，空则取注册表 active，再退到进程启动目录）。成功 → `{ "ok": true, "session": { ...摘要字段..., "messages": [] } }`；工作区未纳管 / 不存在 → 400 `BATON_E_USAGE`。新建会话默认标题「新会话」、`messageCount: 0`。
+
+### 2.19 GET/POST /harness/sessions/messages
+
+```
+GET  /api/v1/harness/sessions/messages?id=<sessionId>
+POST /api/v1/harness/sessions/messages   { "id": "<sessionId>", "text": "..." }
+```
+
+- GET：`{ "ok": true, "session": { ...摘要字段..., "messages": [{ "id", "role", "agent", "ts", "text", "tools": [] }] } }`；会话不存在 → 404 `BATON_E_USAGE`（缺 `id` → 400）。
+- POST：追加一条 `role: "user"` 消息并落库；首条用户消息会把标题从「新会话」更新为文本前 24 个字符，并更新 `preview` / `updatedAt` / `messageCount`；**不调用模型、不生成助手回复**。成功返回与 GET 同结构的最新会话详情；`text` 为空 → 400，会话不存在 → 404。
+- `id` 只接受 `[A-Za-z0-9_-]`，非法值按不存在/参数错误处理，禁止路径穿越。
+
+### 2.20 GET /external/workspaces
+
+```
+GET /api/v1/external/workspaces?harness=workbuddy[&workspace=C:/sac/agent-baton]
+```
+
+```jsonc
+{
+  "ok": true,
+  "harness": "workbuddy",
+  "groups": [{
+    "workspace": "C:/sac/sac/sheep",
+    "alias": "sheep",
+    "registered": true,
+    "active": true,
+    "sessions": [{ "id": "session-fixture-01", "title": "把服务拉起来，前后端同源", "updatedAt": "2026-12-18T..." }]
+  }]
+}
+```
+
+**契约**：
+
+1. `harness` 只接受 `workbuddy` / `dsh` / `datalens`，其余 400 `BATON_E_USAGE`。
+2. 工作区 = 注册表 `items` ∪ `workspace.Discover()` 候选，仅输出该 harness 有痕迹或会话的工作区；`workspace` 参数用于可选过滤。
+3. `sessions` 按 mtime 倒序，单工作区最多 50 条；标题取会话首条用户提问（截断），datalens 优先 meta `title`；解析失败回退 sessionId，不返回 500。
+4. 条目只读展示用，不提供指定会话的消息解析；消息仍通过 `/messages` 读取最新会话。
+
+## 2.21 Harness agent 运行接口（V1.2）
+
+> 旧 `/harness/sessions*`（§2.17–2.19）保持兼容：`/sessions/messages` 仍只记录用户消息（剪贴板语义）。
+> 真实 agent 执行走下列新接口；事件日志 `~/.baton/harness/sessions/<id>.events.jsonl` 为事实来源。
+> 浏览器模式需 Bearer token；桌面端由 `server.NewAssetHandler` 同源分发 `/api/v1/harness/*` 新端点（与 `/fs/*` 同级，无 token）。
+> Harness 需要配置模型环境变量（`BATON_HARNESS_MODEL` + `BATON_HARNESS_API_KEY`，本地 base URL 可免 key）才可运行；未配置时 `/run` 返回 400 `BATON_E_USAGE`。
+
+### GET/POST /api/v1/harness/sessions/run
+
+`POST` 启动一轮 turn 并立即返回（执行在后台，事件通过 events 读取）。
+
+请求体：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `sessionId` | string | 可选；为空时按 `workspace` 新建会话 |
+| `workspace` | string | 新建会话时必填，须已纳管（桌面端为纳管工作区）；已有会话可省略 |
+| `text` | string | 必填，用户消息 |
+| `mode` | string | 可选：`plan` / `guarded` / `yolo`，默认会话运行时 `guarded` |
+| `model` | string | 可选，覆盖默认模型 |
+
+响应：`{ ok, sessionId, turnId, workspace, mode, model }`。同会话已有活动 turn → 409；会话/工作区不存在 → 404/400。
+
+### GET /api/v1/harness/sessions/events
+
+查询参数：`sessionId`（必填）、`since`（int64，默认 0）、`follow`（`1`/`true` 时为 SSE）。
+
+- 普通响应：`{ ok, sessionId, events: [...], lastSeq, active, activeTurnId?, usage }`（`events` 仅返回 `seq > since`）。
+- `follow=1`：`Content-Type: text/event-stream`，每帧 `id: <seq>\nevent: <type>\ndata: <Event JSON>\n\n`；已存在事件先补发，随后实时推送，15s 发 `: ping` 注释帧。
+- `Event = { v: 1, seq, ts, type, turnId?, data? }`；事件类型见 `docs/60-harness/DESIGN.md` §3 与 `internal/agent/event`。
+- `usage` 字段：`{ requests, inputTokens, cachedInputTokens, outputTokens, totalTokens, compactions, compactionSavedTokens, toolCalls, toolFailures, turnCount }`。
+
+### POST /api/v1/harness/sessions/cancel
+
+请求 `{ sessionId, turnId? }`：取消当前 turn（`turnId` 为空或匹配当前 turn）；成功 `{ ok: true }`；空闲/不匹配 → 409。
+
+### POST /api/v1/harness/sessions/input
+
+请求 `{ sessionId, text, kind? }`：`kind ∈ followup|steer|inject`（默认 `followup`）。
+空闲时 `followup` 直接启动新 turn；`steer`/`inject` 在活动 turn 的下一步前消费；空闲且非 followup → 409。
+
+### GET /api/v1/harness/sessions/usage?sessionId=
+
+响应 `{ ok, sessionId, usage, active, activeTurnId? }`（从事件日志汇总）。
+
+### POST /api/v1/harness/approvals
+
+请求 `{ sessionId, approvalId, decision }`；`decision ∈ allowed-once|rejected|always`（`always` 写入会话级允许列表，仅对同一工具调用/命令生效）。
+成功 `{ ok: true, decision }`；审批不存在、已处理或 session 不匹配 → 409；非法 decision → 400。
+审批超时（10 分钟）、取消或没有审批界面时按拒绝处理（fail-closed）；审批请求/结果分别写入 `tool.approval_requested` / `tool.approval_resolved` 事件。
+
+
+## 2.22 Harness 模型配置、多来源凭据与账户信息（V1.6）
+
+> 重构于 2026-12-22（ADR-042/043）：采用 Codex 风格将**提供商传输配置**与**凭据**分离；新增模型发现与订阅额度。
+> 浏览器模式需 Bearer token；桌面端由 `server.NewAssetHandler` 同源分发 `/api/v1/harness/*`（与 `/fs/*` 同级）。
+
+### 配置与凭据模型
+
+- **内置预设**（id）：`baton`（`BATON_HARNESS_*` 兼容环境变量）、`openai`、`anthropic`、`deepseek`、`zai`、`bigmodel`、`kimi`、`minimax`、`qwen`、`openrouter`、`opencode-go`（baseUrl `https://opencode.ai/zen/go/v1`）、`gemini`、`siliconflow`、`xai`；另可在本地配置自定义提供商（`openai-compatible` 或 `anthropic` 协议）。
+- **传输配置**（`~/.baton/harness/providers.json`，版本 2，原子写 0600，**不含明文 key**）：每个提供商可配置 `label`、`kind`、`baseUrl`、`models`、`model`、`envKey`、`envKeyInstructions`、`headers`（静态请求头）、`envHeaders`（请求头名 → 环境变量名，请求时解析，环境变量缺失/为空则不发送）、`timeoutMs`（0 表示默认，最大 600000）、`modelMeta`（按模型的 `displayName/contextWindow/maxOutputTokens` 覆盖）。
+- **凭据**（`~/.baton/harness/auth.json`，版本 1，原子写 0600）：`credentials[providerId].apiKey`。HTTP 响应只返回 `keyConfigured/keySource/keyMasked/credentialSaved`，不返回明文 key。旧版 `providers.json` 中的 `apiKey` 在读取时仍兼容，下一次 `PUT` 自动迁移到 `auth.json` 并从配置文件清除。
+- **Key 来源优先级**：`auth.json` 保存的 key（`keySource=settings`）> 显式 `envKey`（若配置则替代预设环境变量列表）> 预设环境变量（`keySource=env:<NAME>`）> 外部 CLI 配置（`openai` 读取 `~/.codex/auth.json` 的 `OPENAI_API_KEY`，`keySource=codex-auth`；`anthropic` 读取 `~/.claude/settings.json` 的 `env.ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY`/`ANTHROPIC_BASE_URL`，`keySource=claude-settings`）。
+- **模型目录**：每个提供商的 `models` 归一化为 `modelCatalog: [{ slug, displayName?, contextWindow?, maxOutputTokens?, source: preset|config|discovered|synthetic }]`；`modelMeta` 覆盖项标记 `source=config`，模型发现结果标记 `source=discovered`。设置页输入 Key 后可调用 `POST /harness/config/discover` 自动探索模型目录并勾选启用。启动 turn 时按模型目录解析并固化本次的 `contextWindow/maxOutputTokens`（用于上下文可用窗口、压缩阈值与请求 `max_tokens`）；运行中的配置修改只影响之后的 turn。
+- **活动选择**：本地配置 `activeProvider/activeModel` 优先；未配置时自动选择第一个已检测到 key 的提供商（按预设顺序）；模型未指定时取该提供商已保存模型 / 预设默认模型 / 首个模型。
+- **路由**：`POST /harness/sessions/run` 的 `provider` / `model` 可选；`model` 支持 `provider::model` 形式；解析后的 `provider/model` 回填进响应与事件。适配器按解析后的 `headers/envHeaders/timeoutMs` 发送请求。
+
+### GET /api/v1/harness/config
+
+响应：
+
+```json
+{
+  "ok": true,
+  "config": {
+    "activeProvider": "deepseek",
+    "activeModel": "deepseek-chat",
+    "providers": [{
+      "id": "deepseek", "label": "DeepSeek", "kind": "openai-compatible", "baseUrl": "https://api.deepseek.com/v1",
+      "models": ["deepseek-chat", "deepseek-reasoner"], "selectedModel": "deepseek-chat",
+      "envKey": "", "defaultEnvKey": "DEEPSEEK_API_KEY", "envKeyInstructions": "",
+      "headers": {}, "envHeaders": {}, "timeoutMs": 0,
+      "credentialSaved": false, "keyConfigured": true, "keySource": "env:DEEPSEEK_API_KEY", "keyMasked": "sk-…9876",
+      "modelCatalog": [{ "slug": "deepseek-chat", "source": "preset" }],
+      "isCustom": false, "active": true
+    }],
+    "warnings": []
+  }
+}
+```
+
+### PUT /api/v1/harness/config
+
+请求体（字段均可选；传输配置与凭据分开）：
+
+```json
+{
+  "activeProvider": "openai", "activeModel": "gpt-4.1",
+  "provider": {
+    "id": "openai", "label": "OpenAI（可选）", "kind": "openai-compatible|anthropic（仅自定义/与预设一致时生效）",
+    "baseUrl": "https://api.openai.com/v1",
+    "envKey": "OPENAI_API_KEY", "envKeyInstructions": "可选提示",
+    "headers": { "X-Team": "core" }, "envHeaders": { "X-Trace": "TRACE_ENV" },
+    "timeoutMs": 0,
+    "models": ["gpt-4.1"], "model": "gpt-4.1",
+    "modelMeta": { "gpt-4.1": { "displayName": "GPT-4.1", "contextWindow": 100000, "maxOutputTokens": 2048 } }
+  },
+  "credential": { "providerId": "openai", "apiKey": "sk-...", "clear": false }
+}
+```
+
+- `credential.providerId` 可省略（取 `provider.id`）；`credential.apiKey` 非空写入 `auth.json`，`credential.clear: true` 只清本地保存的 key（环境变量仍会被检测）。
+- 兼容旧字段 `provider.apiKey` / `provider.clearKey`，服务端会归一化为 `credential`；不再写入 `providers.json`。
+- `provider.headers` / `provider.envHeaders` 传空对象可清除；`envKeyInstructions` 传空串可清除；`modelMeta` 按模型合并，传 `{ "model": {} }` 清除该模型覆盖；`baseUrl` 传 `""` 可清除覆盖回退 env/预设默认；`timeoutMs` 需在 0–600000 之间。
+- 新增自定义提供商：`id` 需匹配 `^[a-z0-9][a-z0-9._-]{0,47}$` 且必须提供合法 `baseUrl`；`kind` 默认 `openai-compatible`。
+- 切换 `activeProvider` 且未同时给 `activeModel`/`provider.model` 时，活动模型回退该提供商默认/首个模型。
+- 成功返回同 GET 的 `{ ok, config }`；非法 id/baseUrl/kind/envKey/headers/timeoutMs/modelMeta/未知 activeProvider/凭据目标 → 400 `BATON_E_USAGE`。
+
+### POST /api/v1/harness/config/discover
+
+探测提供商模型目录并顺带完成连通测试（GET `{baseUrl}/models` 或兼容路径）。请求字段均可选，可携带尚未保存的表单值；省略时回退到已保存配置/环境检测：
+
+```json
+{
+  "providerId": "opencode-go",
+  "baseUrl": "https://opencode.ai/zen/go/v1",
+  "kind": "openai-compatible",
+  "envKey": "OPENCODE_API_KEY",
+  "apiKey": "oc_sk_...",
+  "headers": { "X-Team": "core" },
+  "envHeaders": { "X-Trace": "TRACE_ENV" },
+  "timeoutMs": 15000
+}
+```
+
+响应 `{ ok, result }`；`result = { providerId?, endpoint, connected, latencyMs, models?, error? }`：
+
+- `models` 为 `ModelInfo` 数组（`slug/displayName/contextWindow/maxOutputTokens/source=discovered`）；OpenCode Go 自动过滤 `decision`/`embedding` 等非聊天模型（当前返回 32 个 chat 模型）。
+- 网络/HTTP 鉴权失败时 HTTP 200 且 `connected=false`、`error` 为错误说明；缺少 baseUrl/key、非法 kind/headers/超时 → 400 `BATON_E_USAGE`。
+
+### GET /api/v1/harness/account?providerId=
+
+查询当前/指定提供商的账户信息。响应 `{ ok, account }`；无 key 或未知 provider → 400。
+
+```json
+{
+  "ok": true,
+  "account": {
+    "providerId": "deepseek", "providerLabel": "DeepSeek", "kind": "api-key",
+    "balance": { "display": "CNY 12.34", "amount": 12.34, "currency": "CNY", "updatedAt": "2026-12-21T10:00:00Z" },
+    "subscription": { "planType": "plus", "nextResetAt": "2026-12-21T11:00:00Z", "note": "额度重置时间（来自最近一次额度限制提示）" },
+    "note": "已用 $2.50", "error": "", "updatedAt": "2026-12-21T10:00:00Z"
+  }
+}
+```
+
+- `kind=api-key`：按提供商探测余额——`deepseek`：`GET https://api.deepseek.com/user/balance`；`openrouter`：`GET https://openrouter.ai/api/v1/key`；自定义提供商尝试 one-api/new-api 兼容的 `/v1/dashboard/billing/subscription` + `/usage`；其它提供商返回 `note="该提供商未提供 API key 余额查询接口"`，不视为错误。
+- `kind=subscription`：包含各额度窗口 `subscription.quotas: [{ id, label?, status?, usedPercent, remainingPercent, windowMinutes?, resetsAt? }]`。
+  - `opencode-go` 调用 `GET {baseUrl}/usage`（如 `https://opencode.ai/zen/go/v1/usage`），映射 `rolling`（5 小时）、`weekly`（每周）、`monthly`（每月）三个窗口；`planType="OpenCode Go"`，`nextResetAt` 取最早未到期窗口的重置时间。
+  - 其它订阅账号从模型响应头 `x-codex-*`（`x-codex-plan-type`、`x-codex-primary/secondary-used-percent/window-minutes/resets-in-seconds|resets-at`、`x-codex-credits-*`）识别，返回 `planType`、`nextResetAt` 与 primary/secondary 额度窗口。
+- 额度错误（`429`/`insufficient_quota` 等）中的 `Retry-After` 或“限额将在 YYYY-MM-DD HH:MM:SS 重置”会解析为 `resetAt`（合理窗口：过去 1 天 ~ 未来 35 天），并进入 `turn.failed.resetAt`、`model.response.rateLimits` 与账户信息的 `subscription.nextResetAt`。
+- 模型事件扩展：`model.request` 增加 `provider`；`model.response` 增加 `provider`、`durationMs`、`tokensPerSecond`（输出 tokens / 耗时）与可选 `rateLimits`；`turn.failed` 增加可选 `resetAt`/`retryAfterMs`/`providerCode`。前端在主界面输入区左侧显示余额或订阅剩余额度摘要，上下文圆环面板显示完整额度窗口，底部显示最近一次模型 token 速率。
+
+
+## 2.23 Harness 记忆提取与 dream 整理（V1.4）
+
+### 自动提取（turn 完成后，非阻塞）
+
+- 配置：`BATON_HARNESS_MEMORY_EXTRACT=off|rules|hybrid`（默认 `rules`）；`BATON_HARNESS_MEMORY_DREAM_INTERVAL=24h`（默认 24h，`off`/`0` 关闭自动 dream）。
+- 触发：仅当用户消息命中长期记忆提示词（`记住/remember/以后/今后/从今以后/偏好/习惯/prefer/always/never/from now on` 等）才启动后台 goroutine，普通任务不产生额外 I/O 或模型调用。
+- `rules`：确定性规则按句子提取（最多 3 条），来源 `source=rule`；明确长期提示的条目 `pinned=true`；`project` 类自动落入 `workspace` 作用域，其余落入 `user` 作用域；含密钥/密码/令牌的候选跳过并记录 warning；问句、一次性任务（“这次/暂时”）跳过。
+- `hybrid`：规则未提取到任何条目时，调用当前 turn 的模型做补充提取（严格 JSON、最多 3 条、confidence <0.7 丢弃、含密钥丢弃、`source=model`、默认 `pinned=false`）；模型调用失败不影响主流程，只记 `warning(code=memory_extract)`。
+- 提取结果经与现有记忆、`AGENTS.md` 去重后写入；新增/更新写入事件 `memory.saved { id, name, type, scope, action, source }`；满足间隔时自动执行 dream 并写入 `memory.dreamed { before, after, archived, updated, merged, modelUsed }`。
+- 落盘限制：单条正文 ≤4000 字符；单作用域 active 上限 200 条；疑似密钥内容拒绝（`ErrMemorySecret`）。
+
+### `memory_save` 工具
+
+- 工具参数：`content`（必填）、`name`、`description`、`type ∈ user|feedback|project|reference`、`pinned`、`scope ∈ user|workspace`。
+- 权限：非只读工具——`plan` 模式拒绝，`guarded` 需要用户审批，`yolo` 允许；写入成功/更新后发出 `memory.saved`。
+- 去重：与已有记忆规范化标点后相同/被包含视为 `duplicate`（返回“已存在”）；新内容更长且覆盖已有非 pinned 条目时更新（`updated`）；与工作区 `AGENTS.md`/override 重复时 `skipped`（`duplicate-of-workspace-instruction`）；含密钥返回工具错误 `memory_rejected`。
+
+### POST /api/v1/harness/memory/dream
+
+请求体（可选）：`{ "workspace": "<路径，默认当前工作区>", "useModel": false }`。
+
+响应：`{ "ok": true, "report": { "before": 9, "after": 4, "archivedIds": ["user:dup-pin"], "updatedIds": [], "mergedIds": ["user:dup-pin"], "warnings": [], "modelUsed": false, "indexRebuilt": true } }`。
+
+Dream 规则：
+
+1. **pinned 保护**：`pinned=true` 记忆永不自动归档或改写；与 pinned 重复的非 pinned 条目会被归档。
+2. **确定性去重**：规范化正文后相同，或同类型下较短内容被较长内容包含（短内容 ≥8 字符）→ 保留更长/更新的一条，归档其余。
+3. **过期归档**：带 `expiresAt` 且已过期的非 pinned 条目归档。
+4. **跨作用域去重**：`workspace` 记忆优先于 `user` 记忆，归档 user 侧重复的非 pinned 条目。
+5. **数量上限**：每作用域 active 超过上限（默认 200，可传 `MaxEntries`）时，按 `reference < project < feedback < user`、更旧优先归档非 pinned 条目。
+6. **模型整理（`useModel=true` 且当前有活动 provider/model）**：模型只看到非 pinned 的 active 条目（最多 60 条、正文截断 500 字符/条），返回 `archiveIds` 与 `updates`；服务端只接受存在且非 pinned 的 active 条目，校验正文非空/≤4000/不含密钥，更新记为 `source=dream`；模型不能新增条目、不能触碰 pinned。
+7. **索引重建**：整理后重写 `~/.baton/memory/MEMORY.md` 与 `<workspace>/.baton/memory/MEMORY.md`（仅 active，pinned 带 `[pinned]` 标记，加载器忽略该文件）。
+8. **自动 dream 节流**：`MaybeDream` 记录 `~/.baton/memory/.dream-state.json` 中按工作区的上次整理时间；未到间隔或已有整理在运行时跳过（`TryLock`）；`interval <= 0` 关闭。
+
+### 记忆文件扩展字段
+
+记忆 Markdown frontmatter 新增：`status`（`active|candidate|archived`，默认 active；非 active 不参与注入/selector/recall，但保留在文件与 dream 管理范围）、`confidence`、`createdAt`、`source`（`manual|tool|rule|model|dream`）、`sourceSession`、`sourceTurn`、`expiresAt`、`supersedes`。列表加载（`Load`）只返回 active 条目；dream 读取原始文件（含 archived）以保证幂等与可恢复。
+
 
 ## 3 CLI 契约
 

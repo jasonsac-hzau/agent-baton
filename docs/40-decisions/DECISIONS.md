@@ -714,3 +714,250 @@
 5. 生成的 `apps/ui/bindings/` 入库（改 Go service 后重新生成）。
 
 **后果**：正面——桌面端没有监听端口与 token；前端类型来自 Go 结构体（`bindings/baton/internal/server/models.js` 的 JSDoc 类型）；`baton serve` 保持可用。负面——`apps/ui/js/types.ts` 仍保留一份手写响应类型（未切到 bindings 类型）；bindings 生成的产物需随 Go 变更重新生成。
+
+## ADR-033 本软件 Harness 会话本地持久化与 `/harness/*` 接口
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-18 |
+| 关联 | `../../apps/desktop-go/internal/harness/`、`../../apps/desktop-go/internal/server/harness.go`、`../20-spec/API.md` §2.17–2.19 |
+
+**背景**：前端「Harness 消息」改为本软件 Harness 自己的工作区与会话界面（参考 ZCode / dsh 的工作区 → 会话模型），但后端只有工作区注册表和外部工具会话的只读解析，没有本软件 Harness 会话的存储与接口。发送仍走剪贴板，本轮不接模型执行。
+
+**决策**：
+
+1. 新增本地存储 `~/.baton/harness/sessions/<sessionId>.json`：每会话一个 JSON 文件，临时文件 + rename 原子写；目录随首次创建懒建；`sessionId` 只允许 `[A-Za-z0-9_-]`，拒绝路径分隔符。
+2. 会话模型字段：`id / workspace / title / createdAt / updatedAt / messages[] / preview / messageCount`。消息沿用前端 `Message` 形状（`id / role / agent / ts / text / tools`），`tools` 始终输出 `[]`；本轮只由用户消息写入。
+3. 新增 4 个 HTTP 方法-路由对（同时暴露 `Service` 方法供 Wails bindings 生成）：
+   - `GET /api/v1/harness/sessions`：按注册表工作区分组的会话摘要列表；
+   - `POST /api/v1/harness/sessions`：`{ workspace }` 新建会话（默认标题「新会话」）；
+   - `GET /api/v1/harness/sessions/messages?id=`：读取会话消息；不存在 → 404 + `BATON_E_USAGE`；
+   - `POST /api/v1/harness/sessions/messages`：`{ id, text }` 追加用户消息并更新标题（首条用户消息截断）/预览/更新时间；只落库，不调用模型，不生成回复。
+4. 跨工作区点击会话时，前端调用既有 `POST /workspaces/active` 切 active 工作区，再按新 active 调 `/fs/list` 刷新文件树；不新增切换接口。
+5. 时间线 `/timeline` 与轮次 `/turns` 的后端接口保留（CLI/调试/后续页面可用）；前端不再单设「时间线」「轮次」页面，活动与消息由群聊视图承载。
+
+**后果**：正面——本软件 Harness 会话可跨重启保留、按工作区分组，接口与现有 `/workspaces` 口径一致。负面——新增一份本地持久状态（除 `workspaces.json` 之外），需随文档保持格式版本可迁移。
+
+## ADR-034 外部工作区按 Harness 分组与会话摘要接口
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-18 |
+| 关联 | `../../apps/desktop-go/internal/server/external.go`、`../../apps/desktop-go/internal/adapters/`、`../20-spec/API.md` §2.20 |
+
+**背景**：「工作区」模块改名为「外部工作区」，页面按外部 Harness（workbuddy / dsh / datalens）分类，工作区按「文件夹-会话」展开；现有 `GET /workspaces` 只给 `traces` 计数，不提供会话标题与时间。
+
+**决策**：
+
+1. 新增只读接口 `GET /api/v1/external/workspaces?harness=<agent>[&workspace=]`，返回 `{ ok, harness, groups: [{ workspace, alias, registered, active, sessions: [{ id, title, updatedAt }] }] }`。
+2. 工作区集合 = 注册表 `items` ∪ `workspace.Discover()` 候选；只输出该 harness 有痕迹或会话的工作区。`registered` / `active` 供前端决定显示「切换 / 纳管 / 当前」。
+3. 各适配器补充会话摘要：workbuddy 复用 `ListSessions`，dsh / datalens 新增 `ListSessions(root)`；标题优先由会话事件首条 `ask` 文本截断，datalens 优先用 meta `title`；单个会话解析失败回退 sessionId；按 `path+mtime+size` 在服务层做摘要缓存；每工作区最多 50 条、按 mtime 倒序。
+4. 会话条目本轮只读展示，不提供点击进入指定会话（`/messages` 仍是最新会话；指定会话解析留待后续扩展）。
+5. 工作区纳管 / 切换 / 移除继续复用 `POST /workspaces`、`POST /workspaces/active`、`DELETE /workspaces`。
+
+**后果**：正面——外部工作区页与左侧栏「工作区与会话」采用同一种文件夹-会话视觉，支持多 Harness 分类。负面——首次打开某 Harness 需扫描并解析会话摘要（有缓存），大工作区首屏略慢。
+
+## ADR-035 事件溯源 Harness 会话日志与 context epoch
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-21 |
+| 关联 | `../../apps/desktop-go/internal/agent/event/`、`../../apps/desktop-go/internal/harness/projection.go`、`../../apps/desktop-go/internal/server/harness_agent.go`、`../20-spec/API.md` §2.21、`../60-harness/DESIGN.md` §3 |
+
+**背景**：ADR-033 只把用户消息写入 `<id>.json`；接入模型执行后需要可重放、可审计、可取消、可恢复的会话事实来源，同时兼容旧 `/sessions*` 接口与前端消息投影。
+
+**决策**：
+
+1. 新增 append-only 事件日志 `~/.baton/harness/sessions/<id>.events.jsonl`（每行一个 `{v:1, seq, ts, type, turnId?, data?}`），`seq` 单调递增、整行追加；尾部崩溃半行被容忍并忽略，中间损坏行报错。旧 `<id>.json` 保留为投影快照，由事件日志同步更新；首次接入时把旧 `messages` 一次性迁入事件。
+2. 事件覆盖会话/轮次/输入/模型请求与增量/模型响应/工具调用与结果/审批/策略/压缩（start、summary、end、reset、microcompact、pruned、trim）/todo/子代理/水位计量与警告错误；`event.SumUsage` 从事件派生 token 与压缩统计。
+3. 压缩或重置以 `context.summary` / `context.reset` / `context.trim` 作为 epoch 锚点：锚点前事件不再进入模型上下文，锚点记录 `toEpoch`、`keptSeq`、`summary`、`retainedText`；原始事件永不删除。
+4. loop 每步由 `context.BuildHistory` 从当前 epoch 事件派生模型消息；UI 消息由 `harness.ProjectMessages` 投影回旧 `Message` 结构；turn 完成/失败/取消时同步投影。
+5. 运行接口（run/events/cancel/input/usage/approvals）见 API.md §2.21；桌面端新接口走 AssetHandler 同源 HTTP（SSE 无法经 Wails bindings）。
+
+**后果**：正面——事实可重放、可审计；旧接口与前端零破坏；SSE/轮询共用事件游标；崩溃可恢复。负面——新增一份事件文件与投影同步逻辑，长会话需要归档策略（后续）。
+
+## ADR-036 模型无感水位与压缩/溢出策略
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-21 |
+| 关联 | `../../apps/desktop-go/internal/agent/loop/loop.go`、`../../apps/desktop-go/internal/agent/compact/compact.go`、`../../apps/desktop-go/internal/agent/context/`、`../60-harness/DESIGN.md` §5–§7 |
+
+**背景**：早期草案把 0.5/0.6/0.7 水位映射为模型可见提醒，可能诱导提前收尾且缺乏成熟 harness 默认做法支撑；同时需要可预测的溢出恢复保证不爆窗。
+
+**决策**：
+
+1. `usable = contextWindow − maxOutputTokens − safetyMargin`，`u = 估算输入 / usable`；水位只驱动程序动作、事件与 UI，不向模型注入分档提醒。0.5/0.6/0.7 仅作为 UI 档位/事件。
+2. 默认 0.8 触发：每步前先做确定性清理（microcompact 保留最近 5 条工具结果 + `retain` 标记；pruner 对 >8192 字符结果保留头 4096 + marker + 尾 1024）；若仍 ≥0.8 则执行摘要检查点（新 epoch，保留尾部 16–20%，摘要必须短于原文且 ≤20k tokens，保护 system 头，不拆 tool 对，保留 retained 输出 ≤2000 tokens，连续失败 3 次熔断，rapid-refill 保护）。0.7 提前摘要仅作可选配置（默认关）。
+3. `u ≥ 0.9` 或 provider 返回上下文超限时走溢出阶梯：强剪枝（保留最近 1 条结果，>1024 字符按 512/128 裁剪）→ 摘要（若允许）→ trim-to-fit（丢最旧消息，不拆 tool 对）→ fresh window reset（新 epoch、不调模型、保留既有摘要/retained + 最小尾部）→ 干净失败（`turn.failed reason=context_overflow`）。provider 报告溢出但估算偏小（分词差异）时强制丢弃最旧一半；只有单条消息无法裁剪时干净失败。
+4. token 计量与分层分解写入 `metrics.checkpoint` 事件与压缩事件；loop 在压缩失败/取消时按 turn.aborted 语义收尾。
+
+**后果**：正面——模型行为不被水位 meta-prompt 干扰；压缩次数与成本可控；溢出有确定阶梯。负面——0.8/0.7、保留比例、pruner 阈值需真实 provider eval 校准（离线单测已覆盖边界）。
+
+## ADR-037 工具框架、并行调度与首版工具集
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-21 |
+| 关联 | `../../apps/desktop-go/internal/agent/tool/`、`../../apps/desktop-go/internal/agent/tools/`、`../60-harness/DESIGN.md` §8 |
+
+**背景**：模型工具调用需要类型校验、可读错误、输出上限与并行执行；编辑与命令必须安全可控。
+
+**决策**：
+
+1. `tool.Registry`：JSON Schema 子集校验（必填/类型/enum/范围/数组项/additionalProperties=false）；canonical `Outcome` 与模型可读 Render 分离，失败渲染为 `Error [code]: message\nHint: ...`；单工具超时与 panic 恢复；处理器错误归一化。
+2. 输出限制：单结果默认 ≤2000 tokens（8000 字符），超出按头 3/4 + 标记 + 尾 1/4 截断并把完整内容写入 `~/.baton/harness/spill/<sessionId>/<callId>.log`；保留现有 `retain` 标记用于压缩跨窗口保留。
+3. 并行调度：只读且并发安全调用连续成批并行（上限 8），写/非并发安全调用串行屏障；结果按调用顺序回填。
+4. 注册工具：首版 10 个（`list_files/search_files/search_content/read_file/edit_file/apply_patch/write_file/run_command/todo/ask_user`）+ `skill`、`memory_recall`（M3）+ `explore`（M7，共 13 个）。`apply_patch` 支持 `*** Begin Patch`、Add/Update/Delete File、`@@` hunk；全部变更先在内存校验，写盘失败回滚。
+5. 所有文件工具经 `securePath` 解析 `..`/绝对路径/符号链接/junction 后必须落在工作区根内；`edit_file` 唯一匹配 + CRLF 保持 + 可选 `ifMtime` 冲突检测；`read_file` 分页且拒绝二进制/过大文件；`write_file` 覆写保护。
+
+**后果**：正面——工具错误模型可自修复；大输出不爆上下文；只读并行降低延迟。负面——工具数精简，部分任务能力有限；Windows 仍依赖路径级安全。
+
+## ADR-038 权限模式、exec policy、审批与沙箱
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-21 |
+| 关联 | `../../apps/desktop-go/internal/agent/policy/`、`../../apps/desktop-go/internal/agent/sandbox/`、`../60-harness/DESIGN.md` §9 |
+
+**背景**：模型可直接修改文件与执行命令，需要明确权限、可审计审批、策略不可绕过的 fail-closed 行为与沙箱边界。
+
+**决策**：
+
+1. 权限模式：`plan`（只读，写工具拒绝；命令仅在命中 allow 规则时允许）、`guarded`（默认：只读与工作区内文件写允许；其余命令按 exec policy，默认 ask）、`yolo`（写与未知命令默认允许，内置 deny 仍拒绝）。
+2. exec policy：解析 argv（引号/环境变量前缀/复合命令拆分），按 executable identity（小写 basename、去 `.exe`）+ argv 前缀匹配；内置 deny（rm -rf、格式化、关机、提权、网络工具、git push/reset --hard/clean -fd 等）> ask > allow（git status/diff/log/branch、ls、dir、echo、cat、go version 等只读命令）；项目 `.baton/exec-policy.toml` 只允许添加 ask/deny 收紧规则，allow 规则被忽略并告警；含命令替换/反引号/无法解析的命令按 ask（plan 下 deny）。
+3. 审批 broker：`POST /harness/approvals` 闭合决策 `allowed-once / rejected / always`；超时（10 分钟）、取消、无审批界面一律 fail-closed（unavailable/cancelled → 拒绝执行，并写回工具错误让模型修正）；`always` 只写会话级精确键（同一命令或同一工具参数），不提升模式；所有请求/结果写审计事件。
+4. Gate 在工具执行前判定；沙箱预检或处理器报告 `sandbox_denied` 时请求一次审批，允许则以 `Elevated=true` 提权语义重试一次；拒绝/无界面返回错误。
+5. 沙箱 v1 模式 `read-only / workspace-write / danger-full-access`（由权限模式映射）；所有平台诚实上报 `support: partial`（后端 `<os>-path-policy`）：命令参数检查工作区外绝对路径、`~`、`..` 穿越与重定向；写路径解析符号链接后须在工作区内。真实 OS 隔离（Windows restricted token / bwrap / Seatbelt）留待后续。
+
+**后果**：正面——默认安全且可审计；审批 fail-closed；项目不能放宽策略。负面——无 OS 级沙箱，复杂 shell 语法有误拒/漏拒风险；`run_command` 在 guarded 下非白名单命令需审批，默认交互成本较高。
+
+## ADR-039 上下文分层边界、记忆/技能按需注入与只读 Explore 子代理
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-21 |
+| 关联 | `../../apps/desktop-go/internal/agent/context/`、`../../apps/desktop-go/internal/agent/memory/`、`../../apps/desktop-go/internal/agent/skills/`、`../../apps/desktop-go/internal/agent/subagent/`、`../60-harness/DESIGN.md` §6、§11 |
+
+**背景**：7 层上下文中记忆 pin 与工作区指令可能重复，需要单一归属/优先级/去重；长任务需要减少主上下文探索成本。
+
+**决策**：
+
+1. L0–L7 仅作分析/预算分层；实际注入按 3 个缓存区组织：稳定前缀（L0 核心 + L1 AGENTS.md + L6 工具 schema + L4 技能目录）、半稳定（L3 记忆）、易变尾部（L2 动态状态插在最后一条 user 消息前 + L5 历史 + L7 工具结果）。
+2. L1 是仓库约定唯一来源：用户级 → 祖先 → 工作区 AGENTS.md + `.baton/AGENTS.override.md` 同名 `##` 标题覆盖；单文件 32KiB、总预算 4000 tokens、超限截断并告警；提供内容哈希。
+3. L3 记忆：`~/.baton/memory` 与 `<ws>/.baton/memory` 的 frontmatter Markdown；pin 只含用户长期偏好/硬约束/本机环境事实/指针（≤500 tokens），不含仓库约定；装配时与 L0/L1/最近对话规范化去重（含标点去除）；优先级 L0 安全 > 当前用户指令 > L1 项目规则 > L3 记忆偏好；候选 >12 时才用模型 selector（仅元数据输入、最多 5 条、允许空集、正文 ≤1200 tokens），否则只注入索引；`memory_recall` 工具按需检索正文。
+4. 技能目录（≤800 tokens）仅名称+描述+触发条件，正文通过 `skill(name)` 工具按需加载；`skill`/`memory_recall` 注册为只读工具。
+5. 只读 Explore 子代理：`explore(prompt)` 工具启动内部子代理，独立事件日志（`sub-*`，不建用户可见会话）、独立上下文（跳过 L1/L3/L4）、只读工具集（排除写工具、run_command、ask_user、explore 等）、`plan` 模式、maxDepth=1（不能再派生子代理）、maxActive=8、默认 maxSteps=20；返回 ≤2000 tokens 报告并 `retain`，主上下文只保留报告。
+
+**后果**：正面——重复与冲突可控；记忆/技能按需注入降低固定 prompt 成本；子代理隔离原始轨迹。负面——AGENTS.md 层级扫描与 git 状态读取有少量 I/O；记忆提取/dream 仍为最小实现，selector 需真实 provider 评测校准。
+
+## ADR-040 多来源模型 Key 自动检测、Provider 路由与账户/订阅刷新时间
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-21 |
+| 关联 | `../../apps/desktop-go/internal/agent/providers/`、`../../apps/desktop-go/internal/agent/provider/{openai,anthropic,ratelimit}.go`、`../../apps/desktop-go/internal/server/harness_config.go`、`../../apps/ui/js/provider-settings.ts`、`../20-spec/API.md` §2.22、`../90-research/HARNESS-SOURCES.md` §7 |
+
+**背景**：Harness 初版只读取 `BATON_HARNESS_MODEL/BASE_URL/API_KEY` 且固定 OpenAI-compatible；用户要求像 ZCode/Codex 一样支持多方来源 API key 自动检测、设置页配置 key 并选择模型、主界面聊天框下方选择模型，并显示上下文消耗、token 速率、key 余额，订阅计划显示下次刷新时间（不显示订阅余量）。
+
+**决策**：
+
+1. 新增 `internal/agent/providers`：内置 13 个预设（`baton/openai/anthropic/deepseek/zai/bigmodel/kimi/minimax/qwen/openrouter/gemini/siliconflow/xai`，模型 id 与 base 参考 ZCode `config/provider/zcode-builtin.json` revision 53），支持自定义 `openai-compatible`/`anthropic` 提供商。
+2. Key 自动检测优先级：设置页保存（`settings`）> 提供商环境变量（`env:<NAME>`，含 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`DEEPSEEK_API_KEY`、`ZAI_API_KEY` 等与 `BATON_HARNESS_API_KEY`）> 外部 CLI 配置（`~/.codex/auth.json` 的 `OPENAI_API_KEY`；`~/.claude/settings.json` 的 `ANTHROPIC_AUTH_TOKEN/API_KEY/BASE_URL`）。设置保存到 `~/.baton/harness/providers.json`（0600，原子写）；HTTP 只返回脱敏 `keyMasked` 与 `keySource`，不返回明文 key。活动提供商未显式设置时按预设顺序自动选首个已配置 key 的提供商。
+3. Provider 路由：`Manager` 实现 `provider.Provider`，按 `Request.Provider`（或 `provider::model`）路由到 OpenAI-compatible 或新增的 Anthropic Messages 适配器（`provider/anthropic.go`，支持流式 text/tool_use、tool_result 映射、usage、重试、JSON 回退）。Loop 的 `RunRequest/CompactRequest` 增加 `Provider` 并在事件/响应中记录 `provider`；`/run` 支持 `provider`/`model` 字段，未显式指定时由 Manager 解析并回填。
+4. 观测：`model.response` 增加 `durationMs`、`tokensPerSecond`、`rateLimits`；`turn.failed` 增加 `resetAt`/`retryAfterMs`。前端状态条显示上下文消耗、token 速率、账户余额/订阅下次刷新时间；输入框下方新增模型选择下拉（按提供商分组，未配置 key 的选项禁用）。
+5. 账户查询 `GET /harness/account`：API key 余额支持 DeepSeek `/user/balance`、OpenRouter `/key`、one-api/new-api 兼容中转的 billing subscription+usage；无接口的提供商返回说明而非报错。订阅计划从 `x-codex-*` 响应头（参考 Codex `RateLimitSnapshot`：`x-codex-plan-type`、primary/secondary used-percent/window-minutes/resets-in-seconds|resets-at）识别，**只显示下次刷新时间与计划类型，不显示余量**；额度错误的重置时间按 ZCode 思路从 `Retry-After`（优先）或错误原文（`重置/reset` + 时间，合理窗口 -1d~+35d）解析。
+6. 设置页新增 `provider-settings.ts` 面板（提供商列表/检测来源/Key 输入/Base URL/协议/模型列表与模型/保存并设为当前/清除已保存 Key/账户刷新）；配置接口 `GET/PUT /harness/config` 与本地面板联动。
+
+**后果**：正面——多方 key 自动检测与显式配置并存；模型可按消息切换；兼容 Anthropic 网关与 OpenAI-compatible 生态；余额、token 速率、订阅刷新时间可见。负面——`providers.json` 以 0600 明文保存 key（v1 无 OS keychain 集成）；订阅计划识别依赖服务端响应头，不进行 ZCode/ChatGPT OAuth 登录，因此没有相应响应头时只能显示“暂未获取到下次刷新时间”；Anthropic 适配器只覆盖 Messages API 的文本/工具子集。
+
+## ADR-041 记忆提取与 dream 整理：确定性规则优先、显式确认、可审计归档
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-22 |
+| 关联 | `../../apps/desktop-go/internal/agent/memory/{store,extract,dream}.go`、`../../apps/desktop-go/internal/agent/loop/loop.go`、`../../apps/desktop-go/internal/server/harness_memory.go`、`../20-spec/API.md` §2.23、`../60-harness/DESIGN.md` §6.4 |
+
+**背景**：此前记忆只有读取侧（加载、pin/索引/selector/recall、去重与预算），缺少写入、自动提取与 dream 维护；自动写入若不加约束会引入噪声、密钥泄露或错误覆盖用户约束。
+
+**决策**：
+
+1. **显式工具写入**：新增 `memory_save` 工具（非只读：plan 拒绝、guarded 需审批、yolo 允许），支持 `content/name/description/type/pinned/scope`；统一走 `SaveEntry`。
+2. **规则优先的 turn 后提取**：仅在用户消息命中长期记忆提示词时触发后台 goroutine（不阻塞 turn 完成，`Runner.WaitBackground` 供测试/优雅关闭）；`rules`（默认）用确定性句式提取最多 3 条，明确长期提示的条目 `pinned=true`；`project` 类型进 workspace 作用域；`hybrid` 才在规则未命中时调用当前模型补提（严格 JSON、confidence≥0.7、最多 3 条、默认不 pin）；普通任务不产生额外 I/O/模型调用；提取失败只写 warning，不影响主流程。
+3. **写入校验与去重**：`SaveEntry` 校验类型/长度/id；检测并拒绝疑似密钥（`sk-`、Bearer、`ghp_`、AKIA、私钥、密码/令牌赋值等）；规范化标点空白后相同/被包含 → duplicate；新内容更长且覆盖已有非 pinned → update（pinned 不被自动覆盖，但同内容可提升为 pinned）；与 `~/.baton/AGENTS.md`、工作区 `AGENTS.md`/override 重复 → skipped（`duplicate-of-workspace-instruction`）；每作用域 active 上限 200；写入原子（0600）并重建 `MEMORY.md` 索引。
+4. **数据模型扩展**：frontmatter 增加 `status`（active/candidate/archived）、`confidence`、`createdAt`、`source`、`sourceSession/sourceTurn`、`expiresAt`、`supersedes`；`Load` 只返回 active，非 active 不进入上下文/selector/recall；事件新增 `memory.saved` / `memory.dreamed`。
+5. **Dream 确定性整理 + 可选模型提案**：`POST /harness/memory/dream`（可手动触发/脚本调用）与 `MaybeDream`（默认 24h 间隔、状态文件 `.dream-state.json`、进程内互斥）执行：pinned 永不自动归档/改写；重复/包含合并保留更长更新者；过期（`expiresAt`）归档；workspace 优先于 user 归档重复 user 条目；超上限按 `reference<project<feedback<user`、旧者优先归档；重写两侧 `MEMORY.md`。`useModel=true` 时模型仅看到非 pinned active 条目（≤60 条、正文截断 500 字符），只能提议归档/更新非 pinned 条目，服务端逐条校验 ID 唯一、正文合法且不含密钥，更新来源记为 `dream`；模型不能新增或触碰 pinned。
+6. **可观测**：提取新增/更新发 `memory.saved`；自动 dream 完成发 `memory.dreamed`；前端状态条显示“已记住：…”/“记忆已整理：归档 N 条…”。
+
+**后果**：正面——自动提取有明确触发条件与隐私/密钥保护，不再污染 pin；dream 幂等、可预测、pinned 安全；规则模式零模型成本，需要更强泛化时可开 hybrid/模型 dream；写入审计可追溯。负面——规则提取覆盖句式有限，需要 hybrid/模型提取补足；dream 的包含合并/优先级可能归档信息较少但不同的条目（原文件保留为 archived 可恢复）；Hybrid/模型 dream 会增加模型调用与延迟（仅显式启用或手动触发）；状态为 candidate 的审批写入流程尚未单独实现（模型低置信度候选直接跳过）。
+
+## ADR-042 模型配置按 Codex 风格拆分：Provider 传输、凭据与模型目录
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-22 |
+| 关联 | `../../apps/desktop-go/internal/agent/providers/{config,auth,manager}.go`、`../../apps/desktop-go/internal/agent/provider/{openai,anthropic}.go`、`../../apps/desktop-go/internal/agent/loop/loop.go`、`../../apps/ui/js/provider-settings.ts`、`../20-spec/API.md` §2.22 |
+
+**背景**：旧版 `providers.json` 将传输配置与明文 API key 混放；模型只是字符串列表，缺少 Codex 式的凭据分离、`env_key` 引用、请求头/超时覆盖与模型能力元数据。
+
+**决策**：
+
+1. **配置与凭据分离**：`~/.baton/harness/providers.json` v2 仅保存 provider 传输/模型配置（`label/kind/baseUrl/models/model/envKey/envKeyInstructions/headers/envHeaders/timeoutMs/modelMeta`）；本地填写的 key 写入独立 `~/.baton/harness/auth.json`（v1，0600，原子写）。旧版 `providers.json` 的 `apiKey` 读取时兼容，下一次 `PUT /harness/config` 自动迁移到 `auth.json` 并从配置文件清除；HTTP 响应永远不返回明文。
+2. **凭据解析顺序**：`auth.json` 保存的 key（`keySource=settings`）> 显式 `envKey`（若设置则替代预设环境变量列表）> 预设环境变量（`env:<NAME>`）> 外部 CLI 配置（`~/.codex/auth.json`、`~/.claude/settings.json`）。凭据更新通过 `PUT /harness/config` 的独立 `credential` 块（`providerId/apiKey/clear`），旧 `provider.apiKey/clearKey` 仅作为兼容输入并归一化。
+3. **传输能力**：支持静态 `headers` 与环境变量映射 `envHeaders`（请求时解析，变量为空则省略该头）、`timeoutMs`（0 默认，最大 600000），在 OpenAI-compatible 与 Anthropic 适配器请求中实际生效；新增 `envKey`/`envKeyInstructions` 用于前端提示与解析错误文案。
+4. **模型目录与快照**：每个提供商的模型归一化为 `modelCatalog`（`slug/displayName/contextWindow/maxOutputTokens/source`），`modelMeta` 按模型覆盖并校验（最大输出必须小于上下文窗口，空对象可清除）。Loop 在 turn 启动时通过 `ModelLimitsProvider` 解析并固化本次 `contextWindow/maxOutputTokens`，用于可用窗口、压缩阈值、事件与请求 `max_tokens`；运行中的配置修改只影响之后的 turn。
+5. **前端设置页**：表单分成传输（含高级请求头/超时）、认证（API Key / envKey / 提示）、模型（列表/当前模型/上下文窗口/输出上限）三块；API Key 通过 `credential` 块独立提交，清 Key 只清 `auth.json`，不再把 key 混入 provider patch。
+
+**后果**：正面——配置与密钥边界清晰，便于替换为 keyring/命令型凭据；`env_key`/headers/timeout 与 Codex 概念对齐；模型上下文/输出元数据可配置并按 turn 固化。负面——`auth.json` 仍为文件存储（尚未接 OS keyring/命令型凭据）；模型元数据需手动维护，未接入远程模型目录与 ETag 缓存；仅支持当前两类协议，不支持 Codex 的完整 provider/托管 requirements 体系。
+
+## ADR-043 OpenCode Go 预设、模型自动发现与订阅额度/设置弹窗重构
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-22 |
+| 关联 | `../../apps/desktop-go/internal/agent/providers/{discover,account,presets}.go`、`../../apps/desktop-go/internal/server/harness_config.go`、`../../apps/ui/js/{dropdown,provider-settings,settings,app,harness-chrome}.ts`、`../20-spec/API.md` §2.22 |
+
+**背景**：现有内置预设无法覆盖 OpenCode Go（`oc_sk_*`）；切换供应商后模型仍需手工维护；设置页是主视图且下拉控件各自为政；主界面缺少订阅额度/余额与输入区底部 token 速率。
+
+**决策**：
+
+1. **OpenCode Go 预设**：`opencode-go`（label `OpenCode Go`，baseUrl `https://opencode.ai/zen/go/v1`，接入 OpenAI-compatible `/chat/completions` 与 Anthropic `/messages`，默认模型 `deepseek-v4.1-flash`）；Key 提示 `OPENCODE_API_KEY` / `OPENCODE_GO_API_KEY`；请求带稳定 `x-opencode-session` / `x-session-id`（由 turn/session 快照注入）。
+2. **通用模型发现/连通测试**：新增 `POST /api/v1/harness/config/discover`，接受未保存的表单覆盖（baseUrl/kind/envKey/apiKey/headers/envHeaders/timeoutMs），请求 `{baseUrl}/models`（兼容 `/v1/models`、`/openai` 等路径）；解析 `data`/`models` 数组中的 `id/slug/name/display_name/type/limit.context/limit.output/context_window` 等字段，过滤 embedding/decision/image/video/audio 等非聊天类型，输出去重 `ModelInfo`、`latencyMs` 与连通结果；OpenCode Go 当前返回 32 个 chat 模型及上下文/输出元数据。
+3. **订阅额度与余额**：`SubscriptionInfo` 增加 `quotas: [{ id,label,status,usedPercent,remainingPercent,windowMinutes,resetsAt }]`；`opencode-go` 调用 `GET {baseUrl}/usage` 映射 rolling/weekly/monthly 三窗口并取最早重置时间；x-codex 订阅从响应头 primary/secondary 生成窗口；DeepSeek/OpenRouter/one-api 等官方 key 继续展示余额。
+4. **设置弹窗与统一控件**：设置从主视图改为覆盖主窗口的模态弹窗（左侧「模型与提供商」+ 通用分组，右侧详情，右上角 ×/遮罩/Esc 关闭）；`dropdown.ts` 将原生 `<select>` 统一升级为与模型选择器一致的弹层，并新增自定义多选下拉（搜索、全选/清空、勾选启用模型、自动判断向上/向下展开）。
+5. **设置页模型流程**：选择供应商 → 输入 API Key（失焦自动检测或点「检测模型与连通」）→ 拉取模型列表（默认全选，保留已有交集）→ 多选勾选启用模型 → 「当前模型」统一下拉仅列出已启用模型 → 保存同时持久化 `models/modelMeta` 与 `credential`。
+6. **主界面布局**：沿用参考图顺序与样式——移除顶部标题栏/状态字段（Wails 窗口 `Frameless=true`，顶部拖拽条 + 侧栏头部可拖动）；输入区右侧靠右排列余额/订阅额度 pill（订阅显示已用百分比，如 `每月 95%`）→ 18px 上下文回环进度条（按当前会话上下文窗口使用量动态更新）→ 模型选择器；底部单独一行显示最近一次模型响应 `tok/s`；上下文面板列出各额度窗口与重置时间。
+
+**后果**：正面——可直接使用 OpenCode Go 并自动获得订阅模型目录；模型元数据进入 `modelCatalog/modelMeta` 并参与 turn 快照；下拉/多选/弹窗视觉统一；余额与订阅额度在 Harness 页面即时可见。负面——模型发现依赖各 provider `/models` 接口（不支持或返回非标准格式时需手工添加模型）；OpenCode Go 仅通过 `/usage` 判断额度，不解析套餐档位名称；`x-opencode-session` 对压缩/记忆等辅助调用尚无独立会话 ID。
+
+## ADR-044 左下「工作区」与 ZCode 风格新会话页（草稿态工作区/模型选择）
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-23 |
+| 关联 | `../../apps/ui/{index.html,style.css}`、`../../apps/ui/js/{app,harness-chrome}.ts`、`../10-architecture/ARCHITECTURE.md` §9.1 |
+
+**背景**：左下模块原为「工作区与会话」，`+` 直接在当前工作区创建空会话；新会话无法在发送前选择工作区与模型，也缺少常用模型默认策略。
+
+**决策**：
+
+1. **模块简化为「工作区」**：左下区域标题改为「工作区」，直接列 Baton Harness 纳管工作区（`harnessGroups`，以工作区分组并可折叠展开其会话以便回看）；`+` 不再立即建会话，而是进入新会话草稿页。
+2. **新会话草稿页（ZCode 风格）**：主区显示按时段问候语 + 当前选择工作区的副标题，输入框垂直居中、加宽加高，底部左侧为工作区选择 chip，右侧沿用模型选择器；上下文回环、余额 pill、路由按钮、上下文面板和 token 速率在草稿页隐藏。
+3. **发送时落地**：草稿态 `harnessDraft=true` 不占用会话 ID；在草稿页选择工作区只更新 `draftWorkspace`，选择模型只更新 `draftProvider/draftModel`。点击发送时先校验模型与已启用目录，必要时保存为活动模型配置，切换活动工作区（同步文件树/侧栏），创建 Harness 会话并以所选 provider/model 启动首轮，随后进入普通会话页。
+4. **工作区选择弹层**：点击工作区 chip 弹出搜索 + 列表（别名/路径/当前勾选，参考 ZCode 项目选择器），`管理工作区…` 跳转「外部工作区」；切换工作区不在发送前改变全局文件树，发送时一次切换。
+5. **常用模型默认与选择**：本地 `localStorage` 记录 `baton:modelUsage:v1`（`provider|model` 使用次数，启动运行成功时累加）；打开草稿页默认选已启用模型中次数最多者，无统计时回退当前/默认模型，再回退首个可用模型；模型菜单按使用次数排序并给最常用模型标「常用」，仍支持搜索和切换任意已启用模型。
+6. **空状态**：当前工作区没有会话或应用启动时无会话，自动进入新会话草稿页而非旧空态提示；从「工作区」中点历史会话切回普通会话视图。
+
+**后果**：正面——新会话与工作区绑定关系显式化，模型默认符合使用习惯且可覆盖；工作区切换与文件树/会话切换一致；弹层与输入区布局统一为 ZCode 桌面端风格。负面——新会话首轮前需要先保存模型配置（多一次 `PUT /harness/config`，失败会中止发送以免后续轮次模型不一致）；常用模型统计只存在本机浏览器/WebView 存储中，不同设备不共享。

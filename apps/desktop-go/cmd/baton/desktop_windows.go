@@ -87,7 +87,8 @@ func runDesktop() error {
 		MinWidth:         900,
 		MinHeight:        600,
 		URL:              "/",
-		BackgroundColour: application.RGBA{Red: 30, Green: 31, Blue: 34, Alpha: 255},
+		Frameless:        true,
+		BackgroundColour: application.RGBA{Red: 33, Green: 33, Blue: 33, Alpha: 255},
 	})
 
 	// 关窗只隐藏：托盘图标与服务都保留，Ctrl+Shift+B 或托盘菜单再唤出。

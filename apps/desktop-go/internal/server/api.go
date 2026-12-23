@@ -20,6 +20,9 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, u *url.URL) b
 	if s.handleFs(w, r, u) {
 		return true
 	}
+	if s.dispatchHarnessAgent(w, r, u) {
+		return true
+	}
 
 	switch u.Path {
 	case "/api/v1/workspaces":
@@ -45,6 +48,15 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, u *url.URL) b
 		return true
 	case "/api/v1/focus":
 		s.handleFocus(w, r)
+		return true
+	case "/api/v1/harness/sessions":
+		s.handleHarnessSessions(w, r, u)
+		return true
+	case "/api/v1/harness/sessions/messages":
+		s.handleHarnessSessionMessages(w, r, u)
+		return true
+	case "/api/v1/external/workspaces":
+		s.handleExternalWorkspaces(w, r, u)
 		return true
 	}
 	return false
