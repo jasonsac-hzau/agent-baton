@@ -5,7 +5,7 @@
 
 import {
   apiHarnessApproval, apiHarnessCancel, apiHarnessEvents, apiHarnessInput,
-  apiHarnessRun, streamHarnessEvents,
+  apiHarnessRun, streamHarnessEvents, isDesktop,
 } from './api.js';
 import type { HarnessEvent, HarnessLayerTokens, HarnessUsage, Message, MessageTool } from './types.js';
 
@@ -554,10 +554,58 @@ export class HarnessAgent {
     const controller = new AbortController();
     run.abort = controller;
     const signal = controller.signal;
+
+    // Wails Windows 的 WebView AssetHandler 会把整个响应体缓存到 Finish 才交给
+    // WebView2，无法边写边 flush（SSE 会一直挂住，前端永远收不到事件）。桌面端
+    // 改为短轮询同一事件日志（GET ?since=）；浏览器 `baton serve` 仍是真 SSE。
+    const closeRun = (): void => {
+      run.running = false;
+      run.transient = [];
+      run.pendingApproval = null;
+      if (run.abort !== null) {
+        run.abort.abort();
+        run.abort = null;
+      }
+      this.opts.onUpdate(sessionId);
+      this.opts.onTurnClosed(sessionId);
+    };
+
+    const pollOnce = async (): Promise<'closed' | 'active' | 'error'> => {
+      try {
+        const res = await apiHarnessEvents(sessionId, this.since[sessionId] ?? 0);
+        if (!res.ok || res.data === undefined) return 'error';
+        for (const ev of res.data.events) {
+          this.since[sessionId] = Math.max(this.since[sessionId] ?? 0, ev.seq);
+          this.handleEvent(sessionId, ev);
+        }
+        if (!res.data.active && run.running && !run.finalizing) {
+          closeRun();
+          return 'closed';
+        }
+        return 'active';
+      } catch {
+        return 'error';
+      }
+    };
+
     void (async () => {
       let streamBroken = false;
       let failures = 0;
       while (!signal.aborted && run.running) {
+        if (isDesktop()) {
+          const status = await pollOnce();
+          if (signal.aborted || !run.running || status === 'closed') break;
+          failures = status === 'error' ? failures + 1 : 0;
+          if (failures >= 6) {
+            this.statusFor(sessionId).error = '连接事件流失败，请刷新重试';
+            run.running = false;
+            run.transient = [];
+            this.opts.onUpdate(sessionId);
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, status === 'error' ? 650 : 180));
+          continue;
+        }
         const since = this.since[sessionId] ?? 0;
         try {
           if (streamBroken) throw new Error('poll-fallback');
@@ -573,32 +621,9 @@ export class HarnessAgent {
         }
         if (signal.aborted || !run.running) break;
         if (streamBroken) {
-          try {
-            const res = await apiHarnessEvents(sessionId, this.since[sessionId] ?? 0);
-            if (res.ok && res.data !== undefined) {
-              failures = 0;
-              for (const ev of res.data.events) {
-                this.since[sessionId] = Math.max(this.since[sessionId] ?? 0, ev.seq);
-                this.handleEvent(sessionId, ev);
-              }
-              if (!res.data.active && run.running && !run.finalizing) {
-                run.running = false;
-                run.transient = [];
-                run.pendingApproval = null;
-                if (run.abort !== null) {
-                  run.abort.abort();
-                  run.abort = null;
-                }
-                this.opts.onUpdate(sessionId);
-                this.opts.onTurnClosed(sessionId);
-                break;
-              }
-            } else {
-              failures += 1;
-            }
-          } catch {
-            failures += 1;
-          }
+          const status = await pollOnce();
+          if (status === 'closed') break;
+          failures = status === 'error' ? failures + 1 : 0;
           if (failures >= 6) {
             this.statusFor(sessionId).error = '连接事件流失败，请刷新重试';
             run.running = false;
@@ -606,7 +631,7 @@ export class HarnessAgent {
             this.opts.onUpdate(sessionId);
             break;
           }
-          await new Promise((resolve) => setTimeout(resolve, 800));
+          await new Promise((resolve) => setTimeout(resolve, status === 'error' ? 800 : 180));
         } else {
           await new Promise((resolve) => setTimeout(resolve, 250));
         }

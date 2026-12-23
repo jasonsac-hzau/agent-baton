@@ -41,6 +41,8 @@ type Service struct {
 	Agent *loop.Runner
 	// Providers 管理多来源模型 key / 模型选择 / 余额与订阅信息。
 	Providers *providers.Manager
+	// WorkspacePicker 是桌面壳注入的原生文件夹选择器；浏览器 serve 下为空。
+	WorkspacePicker func() (string, error)
 }
 
 // NewService 构造业务服务；root 是缺省工作区（注册表为空时的兜底）。

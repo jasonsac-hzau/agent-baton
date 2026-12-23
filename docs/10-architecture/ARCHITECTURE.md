@@ -180,7 +180,9 @@ gitignore）+ `go build -tags assets`。不带 tag 的 `go build` 走桩实现�
 - 模型目录与发现：`ProviderState.modelCatalog` 由 `models` + `modelMeta` 覆盖生成；`POST /harness/config/discover` 用候选配置/Key 请求 provider `/models`，过滤非聊天类型、返回 `ModelInfo`（含 contextWindow/maxOutputTokens）并完成连通测试；`ModelLimitsProvider` 让 loop 无需依赖具体 provider 包。
 - 新接口 `GET/PUT /harness/config`（`credential` 块独立；兼容旧 `provider.apiKey/clearKey`）、`POST /harness/config/discover`、`GET /harness/account`（API key 余额；订阅计划返回 `subscription.quotas` 各窗口剩余/重置时间；OpenCode Go 来自 `/usage`，x-codex 来自响应头）。
 - 前端：设置改为模态弹窗（`dropdown.ts` 统一原生 select 升级与自定义多选；左侧「模型与提供商」+ 通用分组，右侧详情，×/遮罩/Esc 关闭）；模型输入框自动检测模型目录、多选启用、当前模型下拉、连通测试；移除顶部标题栏（Wails 窗口改为 frameless，使用顶部拖拽条与侧栏头部拖动），输入区底部右侧依次为「余额/订阅已用额度 pill → 上下文回环 → 模型选择」+ 发送，最底部显示 `tok/s`。
-- 新会话草稿页（ADR-044）：左下模块标题简化为「工作区」（直接列 Baton Harness 纳管工作区及其会话），`+` 进入 ZCode 风格草稿页：居中问候 + 输入框，左下工作区选择 chip（搜索弹层），右侧模型选择器；草稿态隐藏上下文回环/余额/速率，发送时才切换工作区、创建 Harness 会话并以所选模型启动首轮。常用模型按 `localStorage` 运行次数排序并默认选中，可在菜单中改选任意已启用模型。
+- 新会话草稿页（ADR-044/045）：左下模块标题简化为「工作区」（直接列 Baton Harness 工作区及其会话），`+` 进入 ZCode 风格草稿页：居中问候 + 输入框，左下工作区选择 chip（搜索弹层 + 选择本地文件夹），右侧模型选择器；草稿态隐藏上下文回环/余额/速率，工作区选择跟随文件树，发送时创建 Harness 会话并以所选模型启动首轮。常用模型按 `localStorage` 运行次数排序并默认选中，可在菜单中改选任意已启用模型。
+- 工作区分离（ADR-045）：Harness 拥有独立工作区注册表 `~/.baton/harness/workspaces.json` 与接口 `GET/POST /harness/workspaces`、`POST /harness/workspaces/pick`；选择任意本地文件夹即可建立/切换 Harness 工作区，无需外部工作区纳管；外部工作区模块继续只使用 `~/.baton/workspaces.json`，纳管/切换不影响 Harness 工作区、会话与侧栏列表。桌面壳注入原生文件夹选择器（Wails `Dialog.OpenFile`）。
+- 事件传输修正（ADR-045）：Wails v3.1 Windows WebView 的 AssetHandler 将响应缓冲到 `Finish`（无可用 Flush），`follow=1` SSE 在桌面端永远无法增量到达；桌面端 `harness-agent` 改为短轮询 `GET /harness/sessions/events?since=`（约 180ms），浏览器 `baton serve` 仍走 SSE；`ask_user` 工具消息直接渲染为可见的 Harness 提问消息。
 
 ### 9.2 记忆写入、提取与 dream（2026-12-22）
 

@@ -17,6 +17,8 @@ import type {
   FsWriteResponse,
   HarnessSessionResponse,
   HarnessSessionsResponse,
+  HarnessPickWorkspaceResponse,
+  HarnessWorkspacesResponse,
   MessagesResponse,
   RouteBacktestResponse,
   RouteResponse,
@@ -47,7 +49,7 @@ export function captureToken(): void {
  * 浏览器直连（`baton serve`，127.0.0.1 + Bearer token）走 HTTP。
  */
 export function isDesktop(): boolean {
-  return location.hostname === 'wails.localhost';
+  return typeof location !== 'undefined' && location.hostname === 'wails.localhost';
 }
 
 /** 统一结果：ok=false 时 error 是面向用户的文案（不含错误码前缀） */
@@ -419,6 +421,24 @@ export function apiHarnessRun(options: HarnessRunOptions): Promise<ApiResult<Har
 export function apiHarnessEvents(sessionId: string, since = 0): Promise<ApiResult<HarnessEventsResponse>> {
   const params = new URLSearchParams({ sessionId, since: String(since) });
   return harnessJson<HarnessEventsResponse>(`/api/v1/harness/sessions/events?${params.toString()}`);
+}
+
+export function apiHarnessWorkspaces(): Promise<ApiResult<HarnessWorkspacesResponse>> {
+  return harnessJson<HarnessWorkspacesResponse>('/api/v1/harness/workspaces');
+}
+
+export function apiHarnessAddWorkspace(path: string): Promise<ApiResult<HarnessWorkspacesResponse>> {
+  return harnessJson<HarnessWorkspacesResponse>('/api/v1/harness/workspaces', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  });
+}
+
+export function apiHarnessPickWorkspace(): Promise<ApiResult<HarnessPickWorkspaceResponse>> {
+  return harnessJson<HarnessPickWorkspaceResponse>('/api/v1/harness/workspaces/pick', {
+    method: 'POST',
+  });
 }
 
 export function apiHarnessCancel(sessionId: string, turnId: string): Promise<ApiResult<{ ok: boolean }>> {

@@ -3,9 +3,9 @@
 | 项 | 内容 |
 | --- | --- |
 | 文档编号 | BATON-SPEC-001 |
-| 版本 | V1.6 |
-| 状态 | 生效（2026-12-22 新增模型目录探测/连通测试、OpenCode Go 与订阅额度） |
-| 最后更新 | 2026-12-22 |
+| 版本 | V1.7 |
+| 状态 | 生效（2026-12-23 工作区独立注册表、桌面端事件短轮询、ask_user 可见消息） |
+| 最后更新 | 2026-12-23 |
 | 依赖文档 | `../10-architecture/ARCHITECTURE.md`、`../20-spec/EVENT-MODEL.md` |
 
 本文件是**当前实现**的契约，不是设计稿。与 `src/server/**`（Node 版）或迁移后的 `apps/desktop-go/internal/server/**` 冲突时，以本文件为准；需要偏离先改本文件。
@@ -23,6 +23,8 @@
 > **V1.5 的变更**：按 Codex 风格重构模型设置（ADR-042，§2.22）：`providers.json` v2 只保存传输/模型配置（`envKey`、请求头、超时、`modelMeta`），凭据独立保存到 `auth.json`（旧版 `apiKey` 自动迁移）；`PUT /harness/config` 新增独立 `credential` 块；模型目录与上下文窗口/最大输出参与 turn 启动快照。
 >
 > **V1.6 的变更**：新增 `POST /harness/config/discover`（模型目录自动探测 + 连通测试）；新增 `opencode-go` 预设与 OpenCode Go `/usage` 订阅额度（`subscription.quotas`）；设置页改为弹窗并统一自定义下拉/多选控件，主界面新增订阅额度/余额与底部 token 速率展示（ADR-043）。
+>
+> **V1.7 的变更**：Harness 工作区使用独立注册表 `~/.baton/harness/workspaces.json`，与外部工作区注册表 `~/.baton/workspaces.json` 完全分离；新增 `GET/POST /harness/workspaces` 与 `POST /harness/workspaces/pick`（桌面端原生文件夹选择器）；`POST /harness/sessions` 接受任意已存在的本地目录；Wails Windows 资产处理器无法流式 flush，桌面端 `harness-agent` 改为短轮询事件 JSON（浏览器 `baton serve` 仍用 SSE）；`ask_user` 工具消息渲染为可见的 Harness 提问消息（ADR-045）。
 
 
 ## 1 通用约定
@@ -378,7 +380,7 @@ GET /api/v1/route?task=实现一个导出功能
 
 ### 2.17 GET /harness/sessions
 
-本软件 Harness 的会话列表，按注册表工作区分组（包含没有会话的工作区）：
+本软件 Harness 的会话列表，按 **Harness 独立工作区注册表**（`~/.baton/harness/workspaces.json`）与历史会话所属目录分组合并（包含没有会话的工作区）：
 
 ```jsonc
 {
@@ -396,11 +398,11 @@ GET /api/v1/route?task=实现一个导出功能
 }
 ```
 
-**契约**：`groups` 覆盖注册表全部工作区（无会话时 `sessions: []`）；会话按 `updatedAt` 倒序；`active` 为注册表 active（可为 null）。存储位于 `~/.baton/harness/sessions/<id>.json`（ADR-033）。
+**契约**：`groups` 覆盖 Harness 独立注册表工作区与存在历史会话的工作区（无会话时 `sessions: []`）；**不读取外部工作区注册表**，外部模块纳管不产生 Harness 分组；会话按 `updatedAt` 倒序；`active` 为 Harness 注册表 active（可为 null）。存储位于 `~/.baton/harness/sessions/<id>.json`（ADR-033/045）。
 
 ### 2.18 POST /harness/sessions
 
-Body：`{ "workspace": "C:/sac/sac/x" }`（可空，空则取注册表 active，再退到进程启动目录）。成功 → `{ "ok": true, "session": { ...摘要字段..., "messages": [] } }`；工作区未纳管 / 不存在 → 400 `BATON_E_USAGE`。新建会话默认标题「新会话」、`messageCount: 0`。
+Body：`{ "workspace": "C:/sac/sac/x" }`（可空，空则取最近使用的 Harness 工作区，再退到进程启动目录）。`workspace` 只需是**任意已存在的本地目录**（不要求先加入外部工作区注册表）；目录不存在 → 400 `BATON_E_USAGE`。创建时把工作区登记到 `~/.baton/harness/workspaces.json` 并设为 active。成功 → `{ "ok": true, "session": { ...摘要字段..., "messages": [] } }`；新建会话默认标题「新会话」、`messageCount: 0`。
 
 ### 2.19 GET/POST /harness/sessions/messages
 
@@ -469,7 +471,8 @@ GET /api/v1/external/workspaces?harness=workbuddy[&workspace=C:/sac/agent-baton]
 
 - 普通响应：`{ ok, sessionId, events: [...], lastSeq, active, activeTurnId?, usage }`（`events` 仅返回 `seq > since`）。
 - `follow=1`：`Content-Type: text/event-stream`，每帧 `id: <seq>\nevent: <type>\ndata: <Event JSON>\n\n`；已存在事件先补发，随后实时推送，15s 发 `: ping` 注释帧。
-- `Event = { v: 1, seq, ts, type, turnId?, data? }`；事件类型见 `docs/60-harness/DESIGN.md` §3 与 `internal/agent/event`。
+- **桌面端说明（V1.7）**：Wails v3 Windows 的 WebView AssetHandler 将整个响应缓冲到 `Finish` 才交给 WebView2（ResponseWriter 不实现可用的 Flush），SSE 无法增量到达前端；桌面端前端固定使用普通 JSON 响应（`GET` 不带 `follow`）按 ~180ms 短轮询增量事件，浏览器 `baton serve` 仍使用 `follow=1` SSE。两种方式事件源自同一 `events.jsonl`，客户端以 `since=lastSeq` 续传。
+- `Event = { v: 1, seq, ts, type, turnId?, data? }`；事件类型见 `docs/60-harness/DESIGN.md` §3 与 `internal/agent/event`。`model.response` 仅含 `toolCalls`（如 `ask_user`）且 `text` 为空时，前端将 `ask_user` 的 `question/target` 渲染为可见的 Harness 消息。
 - `usage` 字段：`{ requests, inputTokens, cachedInputTokens, outputTokens, totalTokens, compactions, compactionSavedTokens, toolCalls, toolFailures, turnCount }`。
 
 ### POST /api/v1/harness/sessions/cancel
@@ -642,6 +645,24 @@ Dream 规则：
 
 记忆 Markdown frontmatter 新增：`status`（`active|candidate|archived`，默认 active；非 active 不参与注入/selector/recall，但保留在文件与 dream 管理范围）、`confidence`、`createdAt`、`source`（`manual|tool|rule|model|dream`）、`sourceSession`、`sourceTurn`、`expiresAt`、`supersedes`。列表加载（`Load`）只返回 active 条目；dream 读取原始文件（含 archived）以保证幂等与可恢复。
 
+
+## 2.24 Harness 工作区（独立于外部工作区，V1.7）
+
+存储：`~/.baton/harness/workspaces.json`（`{ version: 1, activePath, items: [{ path, alias, addedAt, lastOpenedAt }] }`），与外部工作区注册表 `~/.baton/workspaces.json` 分离。`GET /harness/sessions` 与下列接口均不使用外部注册表；外部模块的 `POST/DELETE /workspaces` 只影响 `~/.baton/workspaces.json`。
+
+### GET /api/v1/harness/workspaces
+
+返回 Harness 工作区（注册表 + 历史会话工作区合并，按最近活动倒序）：
+`{ "ok": true, "active": "C:/...", "items": [{ "path", "alias", "addedAt", "lastOpenedAt", "exists" }] }`。
+
+### POST /api/v1/harness/workspaces
+
+Body：`{ "path": "C:/local/folder", "alias?": "..." }`。`path` 必须是已存在目录（规范化后写入 Harness 注册表并设为 active）；成功返回与 GET 同结构；路径为空/目录不存在 → 400。
+
+### POST /api/v1/harness/workspaces/pick
+
+调用桌面壳注入的原生目录选择对话框（Wails `Dialog.OpenFile`，仅目录、可新建目录）。成功：
+`{ "ok": true, "path": "C:/local/folder" }`；用户取消返回 `{ "ok": true, "path": "" }`；浏览器 `baton serve` 没有原生选择器时 → 400 `BATON_E_USAGE`（前端退化为手动输入路径再调用 POST `/harness/workspaces`）。本接口只返回规范化路径，不落盘；前端随后调用 POST 登记。
 
 ## 3 CLI 契约
 

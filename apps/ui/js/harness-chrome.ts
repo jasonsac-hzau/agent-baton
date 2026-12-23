@@ -191,7 +191,7 @@ export function renderWorkspacePickerList(
   const filtered = needle === ''
     ? options
     : options.filter((item) => item.alias.toLowerCase().includes(needle) || item.path.toLowerCase().includes(needle));
-  if (options.length === 0) return '<div class="ws-picker-empty">暂无工作区，先在「外部工作区」纳管目录</div>';
+  if (options.length === 0) return '<div class="ws-picker-empty">暂无工作区，点击「选择文件夹…」</div>';
   if (filtered.length === 0) return '<div class="ws-picker-empty">没有匹配的工作区</div>';
   return filtered.map((item) => {
     const selected = sameWorkspacePath(item.path, selectedPath);

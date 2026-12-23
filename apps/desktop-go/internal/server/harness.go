@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 
 	"baton/internal/harness"
@@ -76,21 +77,75 @@ func harnessDetail(session *harness.Session) HarnessSessionDetail {
 	return HarnessSessionDetail{HarnessSessionSummary: harnessSummary(session), Messages: messages}
 }
 
+// mergeHarnessWorkspaceRecords 合并 Harness 独立工作区注册表与历史会话所属目录。
+// 外部工作区注册表（~/.baton/workspaces.json）不参与，保证两个模块互不影响。
+func mergeHarnessWorkspaceRecords(records []harness.WorkspaceRecord, sessions []harness.Session) []harness.WorkspaceRecord {
+	byKey := make(map[string]*harness.WorkspaceRecord, len(records)+len(sessions))
+	order := make([]string, 0, len(records)+len(sessions))
+	for _, record := range records {
+		key := workspace.Key(record.Path)
+		if key == "" || record.Path == "" {
+			continue
+		}
+		if _, exists := byKey[key]; exists {
+			continue
+		}
+		copied := record
+		byKey[key] = &copied
+		order = append(order, key)
+	}
+	for index := range sessions {
+		session := &sessions[index]
+		if strings.TrimSpace(session.Workspace) == "" {
+			continue
+		}
+		key := workspace.Key(session.Workspace)
+		record, exists := byKey[key]
+		if !exists {
+			record = &harness.WorkspaceRecord{
+				Path:         session.Workspace,
+				Alias:        workspace.Name(session.Workspace),
+				AddedAt:      session.CreatedAt,
+				LastOpenedAt: session.UpdatedAt,
+			}
+			byKey[key] = record
+			order = append(order, key)
+		} else if session.UpdatedAt > record.LastOpenedAt {
+			record.LastOpenedAt = session.UpdatedAt
+		}
+		if record.AddedAt == "" || (session.CreatedAt != "" && session.CreatedAt < record.AddedAt) {
+			record.AddedAt = session.CreatedAt
+		}
+	}
+	out := make([]harness.WorkspaceRecord, 0, len(order))
+	for _, key := range order {
+		out = append(out, *byKey[key])
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].LastOpenedAt != out[j].LastOpenedAt {
+			return out[i].LastOpenedAt > out[j].LastOpenedAt
+		}
+		return out[i].AddedAt > out[j].AddedAt
+	})
+	return out
+}
+
 // HarnessSessions 是 GET /harness/sessions 的等价入口。
 func (s *Service) HarnessSessions() (HarnessSessionsPayload, error) {
-	registry := workspace.LoadRegistry()
+	registry := harness.LoadWorkspaceRegistry()
 	all, err := harness.List()
 	if err != nil {
 		return HarnessSessionsPayload{}, codes.Newf(codes.Internal, "读取 Harness 会话失败", map[string]any{"reason": err.Error()})
 	}
-	byWorkspace := make(map[string][]HarnessSessionSummary, len(registry.Items))
+	records := mergeHarnessWorkspaceRecords(harness.ListWorkspaceRecords(), all)
+	byWorkspace := make(map[string][]HarnessSessionSummary, len(records))
 	for index := range all {
 		summary := harnessSummary(&all[index])
 		key := workspace.Key(summary.Workspace)
 		byWorkspace[key] = append(byWorkspace[key], summary)
 	}
-	groups := make([]HarnessWorkspaceGroup, 0, len(registry.Items))
-	for _, record := range registry.Items {
+	groups := make([]HarnessWorkspaceGroup, 0, len(records))
+	for _, record := range records {
 		sessions := byWorkspace[workspace.Key(record.Path)]
 		if sessions == nil {
 			sessions = []HarnessSessionSummary{}
@@ -104,29 +159,26 @@ func (s *Service) HarnessSessions() (HarnessSessionsPayload, error) {
 	return HarnessSessionsPayload{OK: true, Active: registry.ActivePath, Groups: groups}, nil
 }
 
-// resolveHarnessWorkspace 解析新建会话的工作区：空串取注册表 active，再退到进程启动目录；
-// 显式传入时要求已纳管且目录存在。
+// resolveHarnessWorkspace 解析新建会话的工作区：空串取最近使用的 Harness 工作区，
+// 再退到进程启动目录；显式传入时只要求本地目录存在（不要求外部工作区纳管）。
 func (s *Service) resolveHarnessWorkspace(raw string) (string, error) {
-	registry := workspace.LoadRegistry()
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		if registry.ActivePath != nil && workspace.IsDir(*registry.ActivePath) {
-			return workspace.Normalize(*registry.ActivePath), nil
+		for _, record := range harness.ListWorkspaceRecords() {
+			if workspace.IsDir(record.Path) {
+				return workspace.Normalize(record.Path), nil
+			}
 		}
 		if s.Root != "" && workspace.IsDir(s.Root) {
 			return workspace.Normalize(s.Root), nil
 		}
-		return "", codes.New(codes.Usage, "没有可用的工作区")
+		return "", codes.New(codes.Usage, "没有可用的工作区，请选择本地文件夹")
 	}
 	normalized := workspace.Normalize(trimmed)
-	record := workspace.FindRecord(registry, normalized)
-	if record == nil {
-		return "", codes.New(codes.Usage, "该工作区未纳管，请先添加")
+	if normalized == "" || normalized == "." || !workspace.IsDir(normalized) {
+		return "", codes.New(codes.Usage, "工作区不存在或不是目录："+normalized)
 	}
-	if !workspace.IsDir(record.Path) {
-		return "", codes.New(codes.Usage, "工作区不存在或不是目录："+record.Path)
-	}
-	return record.Path, nil
+	return normalized, nil
 }
 
 // CreateHarnessSession 是 POST /harness/sessions 的等价入口。
@@ -134,6 +186,9 @@ func (s *Service) CreateHarnessSession(workspacePath string) (HarnessSessionPayl
 	path, err := s.resolveHarnessWorkspace(workspacePath)
 	if err != nil {
 		return HarnessSessionPayload{}, err
+	}
+	if _, err := harness.AddWorkspaceRegistry(path, ""); err != nil {
+		return HarnessSessionPayload{}, codes.Newf(codes.Internal, "保存 Harness 工作区失败", map[string]any{"reason": err.Error()})
 	}
 	session, createErr := harness.Create(path)
 	if createErr != nil {

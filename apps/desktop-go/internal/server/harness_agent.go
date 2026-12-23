@@ -91,6 +91,12 @@ func (s *Server) dispatchHarnessAgent(w http.ResponseWriter, r *http.Request, u 
 	case "/api/v1/harness/memory/dream":
 		s.handleHarnessMemoryDream(w, r, u)
 		return true
+	case "/api/v1/harness/workspaces":
+		s.handleHarnessWorkspaces(w, r, u)
+		return true
+	case "/api/v1/harness/workspaces/pick":
+		s.handleHarnessWorkspacePick(w, r)
+		return true
 	}
 	return false
 }
@@ -120,11 +126,15 @@ func (s *Service) StartHarnessRun(workspacePath, sessionID, text, mode, provider
 	}
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID != "" {
-		if _, err := harness.Load(sessionID); err != nil {
+		existing, err := harness.Load(sessionID)
+		if err != nil {
 			if errors.Is(err, harness.ErrNotFound) {
 				return HarnessRunPayload{}, harnessSessionNotFound
 			}
 			return HarnessRunPayload{}, codes.Newf(codes.Internal, "读取 Harness 会话失败", map[string]any{"reason": err.Error()})
+		}
+		if strings.TrimSpace(workspacePath) == "" {
+			workspacePath = existing.Workspace
 		}
 	} else {
 		resolved, err := s.resolveHarnessWorkspace(workspacePath)
@@ -138,6 +148,10 @@ func (s *Service) StartHarnessRun(workspacePath, sessionID, text, mode, provider
 	})
 	if err != nil {
 		return HarnessRunPayload{}, mapAgentError(err)
+	}
+	if _, touchErr := harness.AddWorkspaceRegistry(result.Workspace, ""); touchErr != nil {
+		// 工作区记录仅用于最近列表，写入失败不影响本轮运行。
+		_ = touchErr
 	}
 	return HarnessRunPayload{
 		OK: true, SessionID: result.SessionID, TurnID: result.TurnID,

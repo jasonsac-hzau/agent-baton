@@ -12,7 +12,7 @@
 
 import {
   apiAddWorkspace, apiCreateHarnessSession, apiExternalWorkspaces,
-  apiFocus, apiHarnessAccount, apiHarnessSaveConfig, apiHarnessSessionMessages, apiHarnessSessions, apiMessages, apiRemoveWorkspace,
+  apiFocus, apiHarnessAccount, apiHarnessAddWorkspace, apiHarnessPickWorkspace, apiHarnessSaveConfig, apiHarnessSessionMessages, apiHarnessSessions, apiMessages, apiRemoveWorkspace,
   apiRoute, apiRouteBacktest, apiSetActive, apiWorkspaces, captureToken,
 } from './api.js';
 import { renderFriendList, type FriendItem } from './contacts.js';
@@ -37,6 +37,7 @@ import type {
   Activity, Agent, ChatTarget, Conflict, ExternalWorkspaceGroup, HarnessAccountInfo, HarnessCatalog,
   HarnessSessionDetail, HarnessSessionSummary, HarnessWorkspaceGroup, Message,
   RouteBacktestResponse, RouteResponse, Skipped, WorkspaceItem, WorkspacesResponse,
+  HarnessWorkspacesResponse,
 } from './types.js';
 import { AGENTS, isAgent } from './types.js';
 import { autoGrow, collapseSpace, esc, hhmm, toast } from './util.js';
@@ -110,6 +111,7 @@ const state = {
   wsCollapsed: {} as Record<string, boolean>,
   extCollapsed: {} as Record<string, boolean>,
   harnessGroups: [] as HarnessWorkspaceGroup[],
+  harnessWorkspace: '',
   harnessSession: '',
   harnessDraft: false,
   draftWorkspace: '',
@@ -165,6 +167,53 @@ function workspaceItem(path: string): WorkspaceItem | null {
   return state.workspaces.find((item) => wsKey(item.path) === wsKey(path)) ?? null;
 }
 
+function isHarnessContext(): boolean {
+  return state.module === 'harness' && state.chatTarget === 'harness';
+}
+
+function baseName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/u, '');
+  const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return index >= 0 ? trimmed.slice(index + 1) : trimmed;
+}
+
+function harnessWorkspaceAlias(path: string): string {
+  if (path === '') return '';
+  const group = state.harnessGroups.find((item) => wsKey(item.workspace) === wsKey(path));
+  if (group !== undefined && group.alias !== '') return group.alias;
+  return baseName(path) || path;
+}
+
+function displayedHarnessWorkspace(): string {
+  return state.harnessDraft && state.draftWorkspace !== '' ? state.draftWorkspace : state.harnessWorkspace;
+}
+
+function currentTreeWorkspace(): string {
+  return isHarnessContext() ? displayedHarnessWorkspace() : state.activeWs;
+}
+
+function currentTreeAlias(): string {
+  if (isHarnessContext()) {
+    const workspace = displayedHarnessWorkspace();
+    return workspace === '' ? '' : harnessWorkspaceAlias(workspace);
+  }
+  return workspaceAlias(state.activeWs);
+}
+
+let treeWorkspaceReady = false;
+
+async function syncTreeWorkspace(): Promise<void> {
+  const workspace = currentTreeWorkspace();
+  const current = fileTree.getWorkspace();
+  if (treeWorkspaceReady && current === workspace) return;
+  if (treeWorkspaceReady && current !== '' && wsKey(current) !== wsKey(workspace)) {
+    if (!filePane.confirmDiscard()) return;
+    filePane.resetForWorkspace();
+  }
+  await fileTree.setWorkspace(workspace, currentTreeAlias());
+  treeWorkspaceReady = true;
+}
+
 function readModelUsage(): Record<string, number> {
   try {
     return normalizeModelUsage(JSON.parse(localStorage.getItem(MODEL_USAGE_KEY) || '{}'));
@@ -193,9 +242,7 @@ function chromeModelId(): string {
 }
 
 function draftWorkspaceAlias(path = state.draftWorkspace): string {
-  const group = state.harnessGroups.find((item) => wsKey(item.workspace) === wsKey(path));
-  if (group !== undefined && group.alias !== '') return group.alias;
-  return workspaceAlias(path) || path;
+  return path === '' ? '' : harnessWorkspaceAlias(path);
 }
 
 function reconcileDraftModel(): void {
@@ -285,6 +332,8 @@ function syncView(): void {
   });
   renderFriends();
   renderHarnessSidebar();
+  renderWsHeader();
+  renderWsMenu();
   setTopbar();
 }
 
@@ -368,15 +417,39 @@ function renderModuleNav(): void {
 }
 
 function renderWsHeader(): void {
+  if (isHarnessContext()) {
+    const path = displayedHarnessWorkspace();
+    const alias = path ? harnessWorkspaceAlias(path) : '';
+    byId<HTMLElement>('wsName').textContent = alias || '选择工作区';
+    byId<HTMLElement>('wsPath').textContent = path || '点击选择本地文件夹';
+    byId<HTMLElement>('wsAvatar').textContent = path ? alias.slice(0, 1).toUpperCase() : '+';
+    const treeMeta = qs<HTMLElement>('#treeMeta');
+    if (treeMeta !== null) treeMeta.textContent = currentTreeAlias();
+    return;
+  }
   const ws = workspaceItem(state.activeWs);
   byId<HTMLElement>('wsName').textContent = ws ? ws.alias : '未选择工作区';
-  byId<HTMLElement>('wsPath').textContent = ws ? ws.path : '点击下方「外部工作区」纳管目录';
+  byId<HTMLElement>('wsPath').textContent = ws ? ws.path : '在「外部工作区」中纳管目录';
   byId<HTMLElement>('wsAvatar').textContent = (ws ? ws.alias : '?').slice(0, 1).toUpperCase();
   const treeMeta = qs<HTMLElement>('#treeMeta');
-  if (treeMeta !== null) treeMeta.textContent = ws ? ws.alias : '';
+  if (treeMeta !== null) treeMeta.textContent = currentTreeAlias();
 }
 
 function renderWsMenu(): void {
+  if (isHarnessContext()) {
+    const activePath = displayedHarnessWorkspace();
+    const options = state.harnessGroups.map((group) => `
+      <button class="ws-opt" type="button" data-ws-set="${esc(group.workspace)}" role="menuitem" title="${esc(group.workspace)}">
+        <span class="ws-opt-main"><span>${esc(group.alias)}</span><code>${esc(group.workspace)}</code></span>
+        ${wsKey(group.workspace) === wsKey(activePath) ? `<span class="check">${icon('check', 15)}</span>` : ''}
+      </button>`).join('');
+    byId<HTMLElement>('wsMenu').innerHTML = (options || '<div class="muted small" style="padding:8px">暂无工作区</div>') + `
+      <div class="ws-menu-sep"></div>
+      <button class="ws-menu-manage" type="button">
+        ${icon('folder', 15)}<span>选择文件夹…</span>
+      </button>`;
+    return;
+  }
   const options = state.workspaces.map((item) => `
     <button class="ws-opt" type="button" data-ws-set="${esc(item.path)}" role="menuitem">
       <span class="ws-opt-main"><span>${esc(item.alias)}</span><code>${esc(item.path)}</code></span>
@@ -587,9 +660,14 @@ async function refreshOverview(): Promise<void> {
 // 本软件 Harness：会话
 // ============================================================================
 
-function harnessSessionsForActive(): HarnessSessionSummary[] {
-  const group = state.harnessGroups.find((item) => wsKey(item.workspace) === wsKey(state.activeWs));
+function harnessSessionsForWorkspace(workspace = state.harnessWorkspace): HarnessSessionSummary[] {
+  const group = state.harnessGroups.find((item) => wsKey(item.workspace) === wsKey(workspace));
   return group?.sessions ?? [];
+}
+
+function harnessWorkspaceForSession(id: string): string {
+  const summary = findHarnessSessionSummary(id);
+  return summary?.workspace || state.harnessWorkspace;
 }
 
 function findHarnessSessionSummary(id: string): HarnessSessionSummary | null {
@@ -603,22 +681,33 @@ function findHarnessSessionSummary(id: string): HarnessSessionSummary | null {
 
 function currentHarnessSummary(): HarnessSessionSummary | null {
   if (!state.harnessSession) return null;
-  const inActive = harnessSessionsForActive().find((item) => item.id === state.harnessSession);
+  const inActive = harnessSessionsForWorkspace().find((item) => item.id === state.harnessSession);
   return inActive ?? findHarnessSessionSummary(state.harnessSession);
 }
 
-async function loadHarnessSessions(preserveSelection: boolean): Promise<void> {
+async function loadHarnessSessions(preserveSelection: boolean, keepWorkspace = false): Promise<void> {
   const res = await apiHarnessSessions();
   if (!res.ok || res.data === undefined) {
     if (res.status !== 401) toast(res.error ?? '加载 Harness 会话失败');
     return;
   }
   state.harnessGroups = res.data.groups ?? [];
-  const list = harnessSessionsForActive();
-  if (!preserveSelection || !list.some((item) => item.id === state.harnessSession)) {
+  if (!keepWorkspace) {
+    const hasWorkspace = state.harnessWorkspace !== ''
+      && state.harnessGroups.some((group) => wsKey(group.workspace) === wsKey(state.harnessWorkspace));
+    if (!hasWorkspace) {
+      const preferred = state.harnessGroups.find((group) => (group.sessions?.length ?? 0) > 0)
+        ?? state.harnessGroups[0];
+      state.harnessWorkspace = preferred?.workspace ?? '';
+    }
+  }
+  const list = harnessSessionsForWorkspace();
+  if (!state.harnessDraft && (!preserveSelection || !list.some((item) => item.id === state.harnessSession))) {
     state.harnessSession = list[0]?.id ?? '';
   }
   renderHarnessSidebar();
+  renderWsHeader();
+  renderWsMenu();
 }
 
 function updateSessionSummary(detail: HarnessSessionDetail): void {
@@ -1068,7 +1157,7 @@ function renderHarnessSidebar(): void {
   const box = qs<HTMLElement>('#wsSessionList');
   if (box === null) return;
   if (state.harnessGroups.length === 0) {
-    box.innerHTML = '<div class="hs-empty">暂无工作区，点击 + 选择或纳管目录</div>';
+    box.innerHTML = '<div class="hs-empty">暂无工作区，点击 + 选择本地文件夹</div>';
     return;
   }
   const onHarness = state.module === 'harness' && state.chatTarget === 'harness';
@@ -1076,8 +1165,9 @@ function renderHarnessSidebar(): void {
   box.innerHTML = state.harnessGroups.map((group) => {
     const key = wsKey(group.workspace);
     const collapsed = Boolean(state.wsCollapsed[key]);
-    const activeGroup = key === wsKey(state.activeWs);
+    const activeGroup = key === wsKey(state.harnessWorkspace);
     const draftActive = draftOn && key === wsKey(state.draftWorkspace);
+    const wsActive = draftActive || (!draftOn && onHarness && activeGroup);
     const sessionsHtml = collapsed ? '' : (group.sessions.length === 0
       ? '<div class="wss-empty">暂无会话</div>'
       : group.sessions.map((session) => {
@@ -1089,8 +1179,8 @@ function renderHarnessSidebar(): void {
             </button>`;
         }).join(''));
     return `
-      <div class="wss-group${collapsed ? ' collapsed' : ''}${draftActive ? ' draft-active' : ''}">
-        <button class="wss-ws${draftActive ? ' active' : ''}" type="button" data-ws-group="${esc(group.workspace)}" aria-expanded="${!collapsed}" title="${esc(group.workspace)}">
+      <div class="wss-group${collapsed ? ' collapsed' : ''}${wsActive ? ' draft-active' : ''}">
+        <button class="wss-ws${wsActive ? ' active' : ''}" type="button" data-ws-group="${esc(group.workspace)}" aria-expanded="${!collapsed}" title="${esc(group.workspace)}">
           <span class="wss-chev">${icon(collapsed ? 'chevron-right' : 'chevron-down', 13)}</span>
           ${icon('folder', 16)}
           <span class="wss-ws-name">${esc(group.alias)}</span>
@@ -1111,10 +1201,10 @@ function draftWorkspaceOptions(): Array<{ path: string; alias: string }> {
     const key = wsKey(path);
     if (key === '' || seen.has(key)) return;
     seen.add(key);
-    out.push({ path, alias: alias || workspaceAlias(path) || path });
+    out.push({ path, alias: alias || harnessWorkspaceAlias(path) || path });
   };
   for (const group of state.harnessGroups) push(group.workspace, group.alias);
-  for (const item of state.workspaces) push(item.path, item.alias);
+  if (state.draftWorkspace) push(state.draftWorkspace, harnessWorkspaceAlias(state.draftWorkspace));
   return out;
 }
 
@@ -1125,20 +1215,27 @@ function closeHarnessWorkspaceMenu(): void {
   const chip = qs<HTMLButtonElement>('#harnessWorkspaceChip');
   const search = qs<HTMLInputElement>('#harnessWorkspaceSearch');
   const wrap = qs<HTMLElement>('#harnessWorkspaceWrap');
+  const manual = qs<HTMLElement>('#harnessWorkspaceManual');
+  const pathInput = qs<HTMLInputElement>('#harnessWorkspacePathInput');
   if (pop !== null) pop.hidden = true;
   if (chip !== null) chip.setAttribute('aria-expanded', 'false');
   if (search !== null) search.value = '';
   if (wrap !== null) wrap.classList.remove('open');
+  if (manual !== null) manual.hidden = true;
+  if (pathInput !== null) pathInput.value = '';
 }
 
 function renderHarnessWorkspaceMenu(): void {
   const list = qs<HTMLElement>('#harnessWorkspaceList');
   if (list === null) return;
-  list.innerHTML = renderWorkspacePickerList(draftWorkspaceOptions(), state.draftWorkspace, state.harnessWorkspaceQuery);
+  list.innerHTML = renderWorkspacePickerList(
+    draftWorkspaceOptions(), state.draftWorkspace, state.harnessWorkspaceQuery,
+  );
 }
 
-function toggleHarnessWorkspaceMenu(): void {
-  if (state.harnessWorkspaceMenuOpen) {
+function toggleHarnessWorkspaceMenu(force?: boolean): void {
+  const open = force !== undefined ? force : !state.harnessWorkspaceMenuOpen;
+  if (!open) {
     closeHarnessWorkspaceMenu();
     return;
   }
@@ -1158,6 +1255,100 @@ function toggleHarnessWorkspaceMenu(): void {
     search.value = '';
     search.focus({ preventScroll: true });
   }
+}
+
+async function chooseDraftWorkspace(path: string): Promise<boolean> {
+  const changed = wsKey(fileTree.getWorkspace()) !== wsKey(path);
+  if (changed && !filePane.confirmDiscard()) return false;
+  state.draftWorkspace = path;
+  if (changed) {
+    filePane.resetForWorkspace();
+    await fileTree.setWorkspace(path, harnessWorkspaceAlias(path));
+  }
+  closeHarnessWorkspaceMenu();
+  closeWsMenu();
+  renderHarnessDraft();
+  renderHarnessSidebar();
+  renderWsHeader();
+  renderWsMenu();
+  return true;
+}
+
+async function activateHarnessWorkspace(path: string): Promise<boolean> {
+  const changed = wsKey(fileTree.getWorkspace()) !== wsKey(path);
+  if (changed && !filePane.confirmDiscard()) return false;
+  state.harnessWorkspace = path;
+  state.wsCollapsed[wsKey(path)] = false;
+  if (changed) {
+    filePane.resetForWorkspace();
+    await fileTree.setWorkspace(path, harnessWorkspaceAlias(path));
+  }
+  renderHarnessSidebar();
+  renderWsHeader();
+  renderWsMenu();
+  return true;
+}
+
+async function selectHarnessWorkspace(path: string): Promise<void> {
+  closeWsMenu();
+  closeHarnessModelMenu();
+  closeHarnessWorkspaceMenu();
+  const ok = await activateHarnessWorkspace(path);
+  if (!ok) return;
+  const list = harnessSessionsForWorkspace(path);
+  state.harnessSession = list[0]?.id ?? '';
+  state.harnessDraft = false;
+  state.draftSending = false;
+  if (state.harnessSession === '') {
+    await enterHarnessDraft();
+    return;
+  }
+  await openMessagePage('harness');
+}
+
+async function addAndSelectHarnessWorkspace(rawPath: string): Promise<void> {
+  const trimmed = rawPath.trim();
+  if (trimmed === '') {
+    toast('请输入本地文件夹路径');
+    return;
+  }
+  const res = await apiHarnessAddWorkspace(trimmed);
+  if (!res.ok || res.data === undefined) {
+    toast(res.error ?? '添加工作区失败');
+    return;
+  }
+  const key = wsKey(trimmed);
+  const match = (res.data.items ?? []).find((item) => wsKey(item.path) === key);
+  const chosen = match?.path ?? res.data.active ?? trimmed;
+  await loadHarnessSessions(true, true);
+  if (state.harnessDraft) {
+    await chooseDraftWorkspace(chosen);
+    const input = qs<HTMLTextAreaElement>('#composerInput');
+    if (input !== null) input.focus();
+    return;
+  }
+  await selectHarnessWorkspace(chosen);
+}
+
+function showHarnessWorkspaceManual(): void {
+  const manual = qs<HTMLElement>('#harnessWorkspaceManual');
+  if (manual === null) return;
+  manual.hidden = false;
+  const input = qs<HTMLInputElement>('#harnessWorkspacePathInput');
+  if (input !== null) input.focus();
+}
+
+async function pickHarnessWorkspace(): Promise<void> {
+  const res = await apiHarnessPickWorkspace();
+  if (res.ok && res.data !== undefined) {
+    const path = res.data.path ?? '';
+    if (path === '') return;
+    await addAndSelectHarnessWorkspace(path);
+    return;
+  }
+  // 浏览器调试 / 选择器不可用时，退回手动输入绝对路径（仍写入 Harness 独立注册表）。
+  showHarnessWorkspaceManual();
+  toast(res.error ?? '当前环境不支持系统文件夹选择，请手动输入路径');
 }
 
 function renderHarnessDraft(): void {
@@ -1187,7 +1378,7 @@ function renderHarnessDraft(): void {
   if (label !== null) label.textContent = alias || '选择工作区';
   const chip = qs<HTMLButtonElement>('#harnessWorkspaceChip');
   if (chip !== null) {
-    chip.title = state.draftWorkspace ? `${alias} · ${state.draftWorkspace}` : '选择工作区';
+    chip.title = state.draftWorkspace ? `${alias} · ${state.draftWorkspace}` : '选择本地文件夹作为工作区';
   }
   if (state.harnessWorkspaceMenuOpen) renderHarnessWorkspaceMenu();
 }
@@ -1203,7 +1394,7 @@ async function enterHarnessDraft(): Promise<void> {
   closeHarnessWorkspaceMenu();
   closeHarnessContext();
   const options = draftWorkspaceOptions();
-  state.draftWorkspace = state.activeWs || options[0]?.path || '';
+  state.draftWorkspace = state.harnessWorkspace || options[0]?.path || '';
   const preferred = preferredModelSelection(state.harnessCatalog, state.modelUsage);
   if (preferred !== null) {
     state.draftProvider = preferred.provider;
@@ -1218,6 +1409,7 @@ async function enterHarnessDraft(): Promise<void> {
     autoGrow(input);
   }
   syncView();
+  await syncTreeWorkspace();
   renderHarnessDraft();
   renderThread();
   updateTargetChip();
@@ -1230,17 +1422,11 @@ async function enterHarnessDraft(): Promise<void> {
 
 async function sendDraftMessage(raw: string): Promise<void> {
   if (state.draftSending) return;
-  const options = draftWorkspaceOptions();
   let workspace = state.draftWorkspace;
-  if (workspace === '' || !options.some((item) => wsKey(item.path) === wsKey(workspace))) {
-    const fallback = state.activeWs || options[0]?.path || '';
-    if (fallback === '') {
-      toast('请先选择或纳管工作区');
-      return;
-    }
-    workspace = fallback;
-    state.draftWorkspace = workspace;
-    renderHarnessDraft();
+  if (workspace === '') {
+    toast('请先选择工作区：点击左下角「选择工作区」挑选本地文件夹');
+    if (!state.harnessWorkspaceMenuOpen) toggleHarnessWorkspaceMenu(true);
+    return;
   }
   const provider = state.draftProvider;
   const model = state.draftModel;
@@ -1263,18 +1449,19 @@ async function sendDraftMessage(raw: string): Promise<void> {
       state.draftProvider = provider;
       state.draftModel = model;
     }
-    if (wsKey(workspace) !== wsKey(state.activeWs)) {
-      const switched = await switchWorkspace(workspace, { silentNotice: true, refreshPage: false });
+    if (wsKey(workspace) !== wsKey(state.harnessWorkspace) || wsKey(workspace) !== wsKey(fileTree.getWorkspace())) {
+      const switched = await activateHarnessWorkspace(workspace);
       if (!switched) return;
     }
-    const res = await apiCreateHarnessSession(state.activeWs || workspace);
+    const res = await apiCreateHarnessSession(workspace);
     if (!res.ok || res.data === undefined) {
       toast(res.error ?? '创建会话失败');
       return;
     }
     const detail = res.data.session;
     harnessAgent.initSession(detail.id);
-    state.wsCollapsed[wsKey(state.activeWs)] = false;
+    state.harnessWorkspace = detail.workspace || workspace;
+    state.wsCollapsed[wsKey(state.harnessWorkspace)] = false;
     await loadHarnessSessions(false);
     state.harnessDraft = false;
     state.draftSending = false;
@@ -1293,7 +1480,7 @@ async function sendDraftMessage(raw: string): Promise<void> {
       autoGrow(input);
     }
     updateSendState();
-    const started = await harnessAgent.startRun(detail.id, state.activeWs, raw, { provider, model });
+    const started = await harnessAgent.startRun(detail.id, state.harnessWorkspace, raw, { provider, model });
     if (!started.ok) {
       if (input !== null) {
         input.value = raw;
@@ -1323,7 +1510,7 @@ async function openMessagePage(target: ChatTarget): Promise<void> {
   state.harnessDraft = false;
   if (target === 'harness') {
     if (state.harnessSession === '' || findHarnessSessionSummary(state.harnessSession) === null) {
-      state.harnessSession = harnessSessionsForActive()[0]?.id ?? '';
+      state.harnessSession = harnessSessionsForWorkspace()[0]?.id ?? '';
     }
     if (state.harnessSession === '') {
       await enterHarnessDraft();
@@ -1332,6 +1519,7 @@ async function openMessagePage(target: ChatTarget): Promise<void> {
   }
   syncView();
   renderHarnessDraft();
+  await syncTreeWorkspace();
   updateTargetChip();
   updateComposerPlaceholder();
   const stream = qs<HTMLElement>('#stream');
@@ -1359,12 +1547,12 @@ async function selectHarnessSession(id: string): Promise<void> {
   if (summary === null) return;
   closeHarnessModelMenu();
   closeHarnessWorkspaceMenu();
-  if (wsKey(summary.workspace) !== wsKey(state.activeWs)) {
-    const ok = await switchWorkspace(summary.workspace, { sessionId: id, silentNotice: true, refreshPage: false });
+  closeWsMenu();
+  if (wsKey(summary.workspace) !== wsKey(state.harnessWorkspace)) {
+    const ok = await activateHarnessWorkspace(summary.workspace);
     if (!ok) return;
-  } else {
-    state.harnessSession = id;
   }
+  state.harnessSession = id;
   state.harnessDraft = false;
   state.draftSending = false;
   await openMessagePage('harness');
@@ -1407,7 +1595,7 @@ function renderThread(): void {
     runningAgents,
     skipped,
     routeCards: state.routeCards[target] ?? [],
-    workspaceAlias: workspaceAlias(),
+    workspaceAlias: isHarnessContext() ? harnessWorkspaceAlias(state.harnessWorkspace) : workspaceAlias(),
   });
   stream.innerHTML = result.html;
   minimap.innerHTML = result.dots
@@ -1534,7 +1722,9 @@ async function sendMessage(): Promise<void> {
       toast('已加入队列，将在当前轮次结束后处理');
       return;
     }
-    const started = await harnessAgent.startRun(sessionId, state.activeWs, raw, harnessSelection());
+    const started = await harnessAgent.startRun(
+      sessionId, harnessWorkspaceForSession(sessionId), raw, harnessSelection(),
+    );
     if (!started.ok) {
       toast(started.error ?? '启动运行失败');
       return;
@@ -1565,7 +1755,7 @@ async function sendMessage(): Promise<void> {
 async function showComposerRoute(): Promise<void> {
   const input = qs<HTMLTextAreaElement>('#composerInput');
   const task = input?.value.trim() || '把服务拉起来，前后端同源';
-  const res = await apiRoute(state.activeWs, task);
+  const res = await apiRoute(currentTreeWorkspace(), task);
   if (!res.ok || res.data === undefined) {
     toast(res.error ?? '推荐失败');
     return;
@@ -1600,20 +1790,14 @@ async function loadExternalData(): Promise<void> {
 }
 
 interface SwitchWorkspaceOptions {
-  sessionId?: string;
   silentNotice?: boolean;
   refreshPage?: boolean;
 }
 
+// 外部工作区切换：只影响外部工具观察/消息页，不修改 Baton Harness 工作区或会话。
 async function switchWorkspace(path: string, options: SwitchWorkspaceOptions = {}): Promise<boolean> {
   const changed = wsKey(path) !== wsKey(state.activeWs);
-  if (!changed) {
-    if (options.sessionId) {
-      state.harnessSession = options.sessionId;
-      renderHarnessSidebar();
-    }
-    return true;
-  }
+  if (!changed) return true;
   if (!filePane.confirmDiscard()) return false;
   const res = await apiSetActive(path);
   if (!res.ok) {
@@ -1625,22 +1809,15 @@ async function switchWorkspace(path: string, options: SwitchWorkspaceOptions = {
   state.cache = {};
   state.routeCards = {};
   state.routeResult = null;
-  state.harnessMessages = [];
   resetFriendsState();
   renderWsHeader();
   renderWsMenu();
-  await fileTree.setWorkspace(state.activeWs, workspaceAlias());
-  await Promise.all([loadHarnessSessions(true), loadExternalData(), refreshOverview()]);
-  const list = harnessSessionsForActive();
-  if (options.sessionId !== undefined) {
-    state.harnessSession = options.sessionId;
-  } else if (!list.some((item) => item.id === state.harnessSession)) {
-    state.harnessSession = list[0]?.id ?? '';
+  if (!isHarnessContext()) {
+    await fileTree.setWorkspace(state.activeWs, workspaceAlias());
   }
-  state.wsCollapsed[wsKey(state.activeWs)] = false;
-  renderHarnessSidebar();
+  await Promise.all([loadExternalData(), refreshOverview()]);
   if (options.refreshPage !== false) {
-    if (state.module === 'harness') {
+    if (state.module === 'harness' && state.chatTarget !== 'harness') {
       await openMessagePage(state.chatTarget);
     } else if (state.module === 'workspaces') {
       renderWorkspacesPage();
@@ -1668,10 +1845,10 @@ async function afterWorkspaceListMutation(payload: WorkspacesResponse, notice?: 
     state.routeCards = {};
     state.routeResult = null;
     resetFriendsState();
-    await fileTree.setWorkspace(state.activeWs, workspaceAlias());
+    if (!isHarnessContext()) await fileTree.setWorkspace(state.activeWs, workspaceAlias());
   }
-  await Promise.all([loadHarnessSessions(false), loadExternalData(), refreshOverview()]);
-  if (state.module === 'harness') {
+  await Promise.all([loadExternalData(), refreshOverview()]);
+  if (state.module === 'harness' && state.chatTarget !== 'harness') {
     await openMessagePage(state.chatTarget);
   } else if (state.module === 'workspaces') {
     renderWorkspacesPage();
@@ -1929,18 +2106,18 @@ function switchModule(id: ModuleId): void {
   }
   state.module = id;
   syncView();
+  void syncTreeWorkspace();
   if (id === 'route') void loadRoutePage();
   else if (id === 'workspaces') renderWorkspacesPage();
 }
 
 async function refreshAll(): Promise<void> {
   await loadInitialWorkspaces();
-  if (state.activeWs) {
-    await fileTree.setWorkspace(state.activeWs, workspaceAlias());
-  }
   await Promise.all([loadHarnessSessions(true), loadExternalData(), refreshOverview()]);
+  await syncTreeWorkspace();
   if (state.module === 'harness' && state.chatTarget === 'harness') {
-    await loadHarnessMessages(state.harnessSession);
+    if (state.harnessSession) await loadHarnessMessages(state.harnessSession);
+    else renderThread();
   } else if (state.module === 'harness') {
     const key = state.chatTarget === 'group' ? 'all' : state.chatTarget;
     await loadExternalMessages(key);
@@ -1993,15 +2170,29 @@ function wireEvents(): void {
   byId<HTMLElement>('wsMenu').addEventListener('click', (event) => {
     const target = event.target instanceof Element ? event.target : null;
     if (target === null) return;
+    const harnessContext = isHarnessContext();
     const option = target.closest<HTMLElement>('[data-ws-set]');
     if (option !== null) {
       const path = option.dataset.wsSet ?? '';
       closeWsMenu();
-      if (path) void switchWorkspace(path);
+      if (!path) return;
+      if (harnessContext) {
+        if (state.harnessDraft) {
+          void chooseDraftWorkspace(path);
+          return;
+        }
+        void selectHarnessWorkspace(path);
+        return;
+      }
+      void switchWorkspace(path);
       return;
     }
     if (target.closest('.ws-menu-manage') !== null) {
       closeWsMenu();
+      if (harnessContext) {
+        void pickHarnessWorkspace();
+        return;
+      }
       switchModule('workspaces');
     }
   });
@@ -2038,13 +2229,12 @@ function wireEvents(): void {
     if (item === null) return;
     const path = item.dataset.draftWorkspace ?? '';
     if (path === '') return;
-    state.draftWorkspace = path;
-    closeHarnessWorkspaceMenu();
-    renderHarnessDraft();
-    renderHarnessSidebar();
-    updateComposerPlaceholder();
-    const input = qs<HTMLTextAreaElement>('#composerInput');
-    if (input !== null) input.focus();
+    void chooseDraftWorkspace(path).then((ok) => {
+      if (!ok) return;
+      updateComposerPlaceholder();
+      const input = qs<HTMLTextAreaElement>('#composerInput');
+      if (input !== null) input.focus();
+    });
   });
   const workspaceSearch = byId<HTMLInputElement>('harnessWorkspaceSearch');
   workspaceSearch.addEventListener('input', () => {
@@ -2066,8 +2256,30 @@ function wireEvents(): void {
     }
   });
   byId<HTMLElement>('harnessWorkspaceManage').addEventListener('click', () => {
-    closeHarnessWorkspaceMenu();
-    switchModule('workspaces');
+    void pickHarnessWorkspace();
+  });
+  const workspacePathInput = byId<HTMLInputElement>('harnessWorkspacePathInput');
+  const submitWorkspacePath = (): void => {
+    const raw = workspacePathInput.value.trim();
+    if (raw === '') {
+      workspacePathInput.focus();
+      return;
+    }
+    workspacePathInput.value = '';
+    void addAndSelectHarnessWorkspace(raw);
+  };
+  byId<HTMLElement>('harnessWorkspacePathAdd').addEventListener('click', submitWorkspacePath);
+  workspacePathInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      submitWorkspacePath();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      const manual = qs<HTMLElement>('#harnessWorkspaceManual');
+      if (manual !== null) manual.hidden = true;
+      workspaceSearch.focus();
+    }
   });
 
   byId<HTMLElement>('wsSessionList').addEventListener('click', (event) => {
@@ -2348,7 +2560,7 @@ function initIcons(): void {
   byId<HTMLElement>('harnessNewBtn').innerHTML = icon('plus', 14);
   byId<HTMLElement>('harnessWorkspaceIco').innerHTML = icon('folder', 14);
   byId<HTMLElement>('harnessWorkspaceChev').innerHTML = icon('chevron-down', 14);
-  byId<HTMLElement>('harnessWorkspaceManage').innerHTML = `${icon('folders', 14)}<span>管理工作区…</span>`;
+  byId<HTMLElement>('harnessWorkspaceManage').innerHTML = `${icon('folder', 14)}<span>选择文件夹…</span>`;
   byId<HTMLElement>('settingsNav').innerHTML = `${icon('settings', 18)}<span class="nav-label">设置</span>`;
   byId<HTMLElement>('treeToggle').innerHTML = `<span class="acc-chev">${icon('chevron-right', 14)}</span>${icon('folder', 16)}<span class="acc-label">文件树</span><span class="acc-meta" id="treeMeta"></span>`;
   byId<HTMLElement>('msgToggle').innerHTML = `<span class="acc-chev">${icon('chevron-right', 14)}</span>${icon('message', 16)}<span class="acc-label">消息传递</span><span class="acc-meta" id="msgMeta"></span>`;
@@ -2367,8 +2579,8 @@ async function init(): Promise<void> {
     onError: (message) => toast(message),
   });
   filePane = createFilePane({
-    getWorkspace: () => state.activeWs,
-    getWorkspaceAlias: () => workspaceAlias(),
+    getWorkspace: () => currentTreeWorkspace(),
+    getWorkspaceAlias: () => currentTreeAlias(),
     onActiveFileChange: (path) => fileTree.setActiveFile(path),
   });
 
@@ -2401,7 +2613,6 @@ async function init(): Promise<void> {
   applyAccordions();
 
   await loadInitialWorkspaces();
-  if (state.activeWs) await fileTree.setWorkspace(state.activeWs, workspaceAlias());
   await Promise.all([loadHarnessSessions(false), loadExternalData(), refreshOverview()]);
   renderHarnessSidebar();
   renderFriends();
@@ -2413,14 +2624,20 @@ async function init(): Promise<void> {
   const startModule = String(getSetting('startModule') ?? 'harness');
   if (startModule === 'route' || startModule === 'workspaces') {
     state.module = startModule;
+    state.chatTarget = 'harness';
     syncView();
+    await syncTreeWorkspace();
     if (startModule === 'route') void loadRoutePage();
     else renderWorkspacesPage();
   } else {
     state.module = 'harness';
     state.chatTarget = 'harness';
+    state.harnessDraft = false;
     syncView();
+    await syncTreeWorkspace();
+    renderHarnessDraft();
     if (state.harnessSession === '') await enterHarnessDraft();
+    else await loadHarnessMessages(state.harnessSession);
   }
   window.setInterval(() => { void pollTick(); }, 3000);
 }

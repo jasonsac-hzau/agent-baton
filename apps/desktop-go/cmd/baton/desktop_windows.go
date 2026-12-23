@@ -91,6 +91,18 @@ func runDesktop() error {
 		BackgroundColour: application.RGBA{Red: 33, Green: 33, Blue: 33, Alpha: 255},
 	})
 
+	// Harness 新会话页的「选择文件夹」走原生目录选择器；放在 HTTP 处理协程外，
+	// 由 Wails 对话框实现负责切回 UI 线程。
+	svc.WorkspacePicker = func() (string, error) {
+		return app.Dialog.OpenFile().
+			CanChooseFiles(false).
+			CanChooseDirectories(true).
+			CanCreateDirectories(true).
+			AttachToWindow(win).
+			SetTitle("选择工作区文件夹").
+			PromptForSingleSelection()
+	}
+
 	// 关窗只隐藏：托盘图标与服务都保留，Ctrl+Shift+B 或托盘菜单再唤出。
 	//
 	// `hidden` 自己记账，不靠 `win.IsVisible()`：窗口过程里吞掉 WM_CLOSE 后，

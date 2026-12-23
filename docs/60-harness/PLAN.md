@@ -261,3 +261,5 @@
 - 追加交付（2026-12-22）：按 Codex 风格重构模型配置——`providers.json` v2 与 `auth.json` 凭据分离（旧 key 自动迁移）、`envKey`/`headers`/`envHeaders`/`timeoutMs`、`modelCatalog`/`modelMeta` 与 turn 启动时模型窗口快照、设置页传输/认证/模型分区（ADR-042、API V1.5）。
 - 追加交付（2026-12-22）：OpenCode Go 预设与订阅额度、`POST /harness/config/discover` 自动模型目录/连通测试、设置弹窗与统一下拉/多选、模型勾选与当前模型下拉、主界面余额/额度+上下文回环+模型选择+底部 token 速率（ADR-043、API V1.6）。
 - 追加交付（2026-12-23）：左下「工作区」与新会话草稿页（ZCode 风格）：`+` 切换草稿页、工作区选择弹层、模型常用排序/默认选择、发送时切换工作区并创建会话启动首轮（ADR-044）。
+- 追加交付（2026-12-23）：修复桌面端 SSE 被 Wails AssetHandler 缓冲导致无消息回复（桌面端改短轮询事件 JSON，浏览器保留 SSE）；`ask_user` 工具提问可见化（ADR-045）。
+- 追加交付（2026-12-23）：Harness 工作区独立注册表 `~/.baton/harness/workspaces.json`、`GET/POST /harness/workspaces` 与 `/workspaces/pick` 原生文件夹选择、前端工作区与外部工作区模块彻底分离（ADR-045、API V1.7）。

@@ -2557,3 +2557,47 @@ input, textarea, select { font: inherit; color: inherit; }
   .draft-greeting { font-size: 23px; }
   .view-harness.draft .composer-wrap { padding: 0 12px; }
 }
+
+/* ask_user：模型通过工具向用户提问时，直接作为可读的 Harness 消息展示 */
+.ask-msg .ask-question {
+  padding: 10px 13px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, .08);
+  background: rgba(255, 255, 255, .035);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 工作区选择弹层：选择本地文件夹失败时的路径手动输入（浏览器调试兜底） */
+.ws-picker-manual[hidden] { display: none !important; }
+.ws-picker-manual {
+  display: flex;
+  gap: 5px;
+  padding: 5px 1px 2px;
+  border-top: 1px solid rgba(255, 255, 255, .07);
+  margin-top: 4px;
+}
+.ws-picker-manual-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  background: rgba(255, 255, 255, .04);
+  color: var(--text);
+  font-size: 11.5px;
+  outline: none;
+}
+.ws-picker-manual-input:focus { border-color: rgba(255, 255, 255, .24); }
+.ws-picker-manual-add {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: #ececec;
+  color: #171717;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.ws-picker-manual-add:hover { background: #fff; }

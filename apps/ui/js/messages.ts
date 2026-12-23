@@ -76,10 +76,34 @@ function renderAssistant(message: Message): string {
     </article>`;
 }
 
+function renderAskMessage(tool: MessageTool, message: Message): string {
+  const agentKey = message.agent || 'harness';
+  const initial = AGENT_INITIAL[agentKey] ?? agentKey.slice(0, 1).toUpperCase();
+  const name = AGENT_DISPLAY[agentKey] ?? agentKey;
+  const text = tool.target || tool.summary;
+  return `
+    <article class="msg assistant ask-msg">
+      <span class="avatar" data-agent="${esc(agentKey)}">${esc(initial)}</span>
+      <div class="msg-main">
+        <div class="msg-head">
+          <span class="msg-name">${esc(name)}</span>
+          <span class="msg-time">${hhmm(message.ts)}</span>
+        </div>
+        <div class="msg-body ask-question">${renderRich(text)}</div>
+      </div>
+    </article>`;
+}
+
 function renderToolMessage(message: Message): string {
   const tools = Array.isArray(message.tools) ? message.tools : [];
   if (tools.length === 0) return '';
-  return `<article class="msg tool-msg"><div class="msg-main">${renderToolCard(tools, false)}</div></article>`;
+  const asks = tools.filter((tool) => tool.kind === 'ask_user');
+  const others = tools.filter((tool) => tool.kind !== 'ask_user');
+  let html = asks.map((tool) => renderAskMessage(tool, message)).join('');
+  if (others.length > 0) {
+    html += `<article class="msg tool-msg"><div class="msg-main">${renderToolCard(others, false)}</div></article>`;
+  }
+  return html;
 }
 
 function renderConflict(conflict: Conflict): string {

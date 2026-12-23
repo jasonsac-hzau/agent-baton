@@ -10,7 +10,7 @@
   "scripts": {
     "build": "tsc -p experiments/node-legacy/tsconfig.json",
     "typecheck": "tsc -p experiments/node-legacy/tsconfig.json --noEmit",
-    "check": "npm run build:ui && node scripts/check-editor.mjs && node scripts/check-harness-agent.mjs && node scripts/check-harness-chrome.mjs",
+    "check": "npm run build:ui && node scripts/check-editor.mjs && node scripts/check-harness-agent.mjs && node scripts/check-harness-chrome.mjs && node scripts/check-harness-messages.mjs",
     "golden": "node scripts/dump-golden.mjs",
     "build:desktop": "npm run assets && go build -C apps/desktop-go -tags assets -ldflags \"-H windowsgui -s -w\" -o ../../dist/baton.exe ./cmd/baton",
     "build:desktop-cli": "go build -C apps/desktop-go -o ../../dist/baton-cli.exe ./cmd/baton",
@@ -24,7 +24,7 @@
     "build:ui": "tsc -p tsconfig.ui.json",
     "watch:ui": "tsc -p tsconfig.ui.json --watch --preserveWatchOutput",
     "typecheck:ui": "tsc -p tsconfig.ui.json --noEmit",
-    "check:harness-ui": "node scripts/check-harness-agent.mjs && node scripts/check-harness-chrome.mjs"
+    "check:harness-ui": "node scripts/check-harness-agent.mjs && node scripts/check-harness-chrome.mjs && node scripts/check-harness-messages.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

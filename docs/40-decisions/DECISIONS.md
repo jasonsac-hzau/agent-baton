@@ -961,3 +961,24 @@
 6. **空状态**：当前工作区没有会话或应用启动时无会话，自动进入新会话草稿页而非旧空态提示；从「工作区」中点历史会话切回普通会话视图。
 
 **后果**：正面——新会话与工作区绑定关系显式化，模型默认符合使用习惯且可覆盖；工作区切换与文件树/会话切换一致；弹层与输入区布局统一为 ZCode 桌面端风格。负面——新会话首轮前需要先保存模型配置（多一次 `PUT /harness/config`，失败会中止发送以免后续轮次模型不一致）；常用模型统计只存在本机浏览器/WebView 存储中，不同设备不共享。
+
+## ADR-045 桌面端事件短轮询、Harness 工作区独立与本地文件夹选择
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-23 |
+| 关联 | `../../apps/ui/js/{harness-agent,app,api,messages}.ts`、`../../apps/desktop-go/internal/harness/workspaces.go`、`../../apps/desktop-go/internal/server/harness{,_workspaces}.go`、`../../apps/desktop-go/cmd/baton/desktop_windows.go`、`../20-spec/API.md` §2.17/2.18/2.24 |
+
+**背景**：实际桌面端发送消息后模型日志已有 `model.delta/model.response`，但界面无回复；Harness 会话分组和新建入口复用外部工作区注册表，外部模块纳管会污染 Baton 工作区，且新会话只能从已纳管列表选择、不能直接选本地文件夹。
+
+**决策**：
+
+1. **桌面端事件传输**：根因是 Wails v3.1.0 Windows 的 `webview.responseWriter` 把响应体缓存在内存中，直到 `Finish` 才交给 WebView2，且明确不实现 `http.Flusher`；`follow=1` SSE 的 handler 永不返回导致响应永远不 Finish。桌面端（`location.hostname === 'wails.localhost'`）前端改为短轮询 `GET /api/v1/harness/sessions/events?sessionId&since=`（约 180ms，失败退避，连续失败 6 次报错），仍复用同一事件日志与 `since` 游标；浏览器 `baton serve` 保留 SSE。
+2. **Baton 工作区独立注册表**：新增 `~/.baton/harness/workspaces.json`（`activePath + items[{path,alias,addedAt,lastOpenedAt}]`，原子写）与 `internal/harness/workspaces.go`；`HarnessSessions` 只合并 Harness 注册表与历史会话工作区，完全不读取 `~/.baton/workspaces.json`；外部工作区模块的纳管/移除/切换仅修改外部注册表。
+3. **任意本地文件夹**：`resolveHarnessWorkspace` 不再要求外部纳管，只要求目录存在；`POST /harness/sessions` 创建时把目录登记进 Harness 注册表。新会话页工作区弹层增加「选择文件夹…」，桌面端调用注入的 `Service.WorkspacePicker`（Wails `Dialog.OpenFile().CanChooseDirectories(true).CanCreateDirectories(true)`）并返回规范化路径；浏览器 `serve` 无原生选择器时退化为弹层内手动输入路径。新增 `GET/POST /harness/workspaces` 与 `POST /harness/workspaces/pick`。
+4. **前端状态分离**：`state.harnessWorkspace` 为 Baton 当前工作区，`state.activeWs` 仅属外部工作区模块；顶部工作区卡片与文件树按当前上下文（Harness / 外部）显示各自工作区；Harness 会话切换、草稿页选文件夹只切换 Harness 工作区和文件树，不调用外部 `SetActive`；外部模块切换只影响外部消息/页面/file tree。
+5. **草稿页工作区跟随**：草稿页选择工作区后文件树立即切到该目录（取消/切回会话时按目标工作区恢复）；发送时创建会话使用所选目录，不再依赖外部 `activeWs`。
+6. **`ask_user` 可见化**：模型只返回 `ask_user` 工具调用（`text` 为空）时，前端把 `target/question` 渲染为普通 Harness 消息气泡（`ask-msg/ask-question`），普通工具调用仍折叠为工具卡片。
+
+**后果**：正面——桌面端能实时收到流式文本、工具卡片与轮次结束；Harness 与外部工作区彻底解耦，新会话像常见 coding agent 一样直接选本地文件夹；模型追问不再被误判为“无响应”。负面——桌面端事件延迟约 200ms 且增加本地 JSON 轮询请求（事件日志内存读取、成本低）；旧版 Harness 会话所属工作区通过合并逻辑仍可见但不会自动加入 Harness 注册表直到下次创建/选择；外部模块与 Harness 各自显示当前工作区，切模块时文件树会跟随切换。

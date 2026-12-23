@@ -157,6 +157,25 @@ export interface HarnessWorkspaceGroup {
   sessions: HarnessSessionSummary[];
 }
 
+export interface HarnessWorkspaceItem {
+  path: string;
+  alias: string;
+  addedAt: string;
+  lastOpenedAt: string;
+  exists: boolean;
+}
+
+export interface HarnessWorkspacesResponse {
+  ok: boolean;
+  active: string | null;
+  items: HarnessWorkspaceItem[];
+}
+
+export interface HarnessPickWorkspaceResponse {
+  ok: boolean;
+  path: string;
+}
+
 export interface HarnessSessionsResponse {
   ok: boolean;
   active: string | null;

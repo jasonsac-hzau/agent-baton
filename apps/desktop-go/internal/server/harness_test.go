@@ -16,35 +16,93 @@ func TestHarnessSessionAPI(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	wsDir := filepath.Join(root, "ws")
-	if err := os.MkdirAll(wsDir, 0o755); err != nil {
-		t.Fatal(err)
+	externalDir := filepath.Join(root, "external")
+	for _, dir := range []string{wsDir, externalDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	srv := newTestServer(t, t.TempDir())
 
-	// 先纳管工作区（POST /workspaces 会把 active 指向它）
-	res, body := doJSON(t, srv, http.MethodPost, "/api/v1/workspaces", map[string]any{"path": wsDir})
+	// 外部工作区纳管（POST /workspaces）与 Baton Harness 工作区完全分离。
+	res, body := doJSON(t, srv, http.MethodPost, "/api/v1/workspaces", map[string]any{"path": externalDir})
 	if res.StatusCode != http.StatusOK {
-		t.Fatalf("纳管工作区失败：%d", res.StatusCode)
+		t.Fatalf("纳管外部工作区失败：%d %#v", res.StatusCode, body)
 	}
-
-	// GET /harness/sessions：包含注册表工作区组
 	res = do(t, srv, http.MethodGet, "/api/v1/harness/sessions", "test-token")
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("期望 200，得到 %d", res.StatusCode)
-	}
 	var listPayload HarnessSessionsPayload
 	if err := json.NewDecoder(res.Body).Decode(&listPayload); err != nil {
 		t.Fatalf("解析失败: %v", err)
 	}
+	if !listPayload.OK || len(listPayload.Groups) != 0 {
+		t.Fatalf("外部工作区纳管不应出现在 Harness 工作区: %#v", listPayload)
+	}
+
+	// 直接登记任意本地文件夹为 Harness 工作区（不写外部注册表）。
+	res, body = doJSON(t, srv, http.MethodPost, "/api/v1/harness/workspaces", map[string]any{"path": wsDir})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("登记 Harness 工作区失败：%d %#v", res.StatusCode, body)
+	}
 	wantWs := workspace.Normalize(wsDir)
+	if body["ok"] != true {
+		t.Fatalf("Harness 工作区响应不符: %#v", body)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("Harness 工作区列表不符: %#v", body)
+	}
+	if item, _ := items[0].(map[string]any); workspace.Key(item["path"].(string)) != workspace.Key(wantWs) {
+		t.Fatalf("Harness 工作区路径不符: %#v", item)
+	}
+	// 外部注册表只应有 externalDir，不允许写入 Harness 选择目录。
+	if raw, err := os.ReadFile(filepath.Join(home, ".baton", "workspaces.json")); err == nil {
+		var external workspace.Registry
+		if err := json.Unmarshal(raw, &external); err == nil {
+			for _, record := range external.Items {
+				if workspace.Key(record.Path) == workspace.Key(wsDir) {
+					t.Fatalf("Harness 工作区不应写入外部注册表: %s", raw)
+				}
+			}
+		}
+	}
+
+	// 原生文件夹选择器（桌面壳注入）返回路径；未注入时给出明确错误。
+	pickDir := filepath.Join(root, "picked")
+	if err := os.MkdirAll(pickDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srv.WorkspacePicker = func() (string, error) { return pickDir, nil }
+	res, body = doJSON(t, srv, http.MethodPost, "/api/v1/harness/workspaces/pick", nil)
+	if res.StatusCode != http.StatusOK || workspace.Key(body["path"].(string)) != workspace.Key(pickDir) {
+		t.Fatalf("pick 响应不符: %d %#v", res.StatusCode, body)
+	}
+	srv.WorkspacePicker = func() (string, error) { return "", nil }
+	res, body = doJSON(t, srv, http.MethodPost, "/api/v1/harness/workspaces/pick", nil)
+	if res.StatusCode != http.StatusOK || body["path"] != "" {
+		t.Fatalf("取消选择应返回空路径: %d %#v", res.StatusCode, body)
+	}
+	srv.WorkspacePicker = nil
+	res, _ = doJSON(t, srv, http.MethodPost, "/api/v1/harness/workspaces/pick", nil)
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("无 picker 应 400，得到 %d", res.StatusCode)
+	}
+
+	// GET /harness/sessions：包含 Harness 独立注册表工作区组
+	res = do(t, srv, http.MethodGet, "/api/v1/harness/sessions", "test-token")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("期望 200，得到 %d", res.StatusCode)
+	}
+	if err := json.NewDecoder(res.Body).Decode(&listPayload); err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
 	if !listPayload.OK || len(listPayload.Groups) != 1 || workspace.Key(listPayload.Groups[0].Workspace) != workspace.Key(wantWs) {
 		t.Fatalf("列表响应不符: %#v", listPayload)
 	}
 	if listPayload.Active == nil || *listPayload.Active == "" {
-		t.Fatal("active 应为新纳管的工作区")
+		t.Fatal("active 应为 Harness 工作区")
 	}
 
-	// POST /harness/sessions 新建
+	// POST /harness/sessions 新建（wsDir 未进入外部注册表也能直接建会话）
 	res, body = doJSON(t, srv, http.MethodPost, "/api/v1/harness/sessions", map[string]any{"workspace": wsDir})
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("新建会话失败：%d %#v", res.StatusCode, body)
@@ -129,9 +187,13 @@ func TestHarnessSessionAPI(t *testing.T) {
 	if res.StatusCode != http.StatusNotFound {
 		t.Fatalf("不存在会话追加应 404，得到 %d", res.StatusCode)
 	}
-	res, _ = doJSON(t, srv, http.MethodPost, "/api/v1/harness/sessions", map[string]any{"workspace": filepath.Join(root, "unregistered")})
+	res, _ = doJSON(t, srv, http.MethodPost, "/api/v1/harness/sessions", map[string]any{"workspace": filepath.Join(root, "missing-dir")})
 	if res.StatusCode != http.StatusBadRequest {
-		t.Fatalf("未纳管工作区应 400，得到 %d", res.StatusCode)
+		t.Fatalf("不存在的目录应 400，得到 %d", res.StatusCode)
+	}
+	res, _ = doJSON(t, srv, http.MethodPost, "/api/v1/harness/workspaces", map[string]any{"path": filepath.Join(root, "missing-dir")})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("登记不存在目录应 400，得到 %d", res.StatusCode)
 	}
 	res = do(t, srv, http.MethodDelete, "/api/v1/harness/sessions", "test-token")
 	if res.StatusCode != http.StatusBadRequest {

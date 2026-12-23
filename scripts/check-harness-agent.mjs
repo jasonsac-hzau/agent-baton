@@ -10,6 +10,7 @@ let lastSeq = 0;
 let activeAfterTurn = false;
 let pendingApprovals = new Set();
 let lastRunBody = null;
+let desktopState = { active: false, events: [] };
 
 function eventFrame(type, data = {}, opts = {}) {
   lastSeq += 1;
@@ -54,6 +55,16 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (url.pathname === '/api/v1/harness/sessions/events') {
     const sessionId = url.searchParams.get('sessionId');
+    if (sessionId === 'hs-desktop') {
+      const since = Number(url.searchParams.get('since') ?? '0') || 0;
+      const events = desktopState.events.filter((item) => item.seq > since);
+      return jsonResponse({
+        ok: true, sessionId, events,
+        lastSeq: desktopState.events.length > 0 ? desktopState.events[desktopState.events.length - 1].seq : 0,
+        active: desktopState.active,
+        usage: usage({ requests: 1, inputTokens: 10, outputTokens: 5, totalTokens: 15, turnCount: 1 }),
+      });
+    }
     return jsonResponse({
       ok: true, sessionId, events: [], lastSeq: sessionId === 'hs-1' ? lastSeq : 0,
       active: sessionId === 'hs-1' ? activeAfterTurn && pendingApprovals.size === 0 && streamControllers.size > 0 && false : false,
@@ -245,5 +256,33 @@ check('turn.aborted 收尾并设置取消提示', () => {
 // （sync 的 HTTP 响应在 mock 中固定为空闲；这里验证同会话二次启动被拒绝）
 const startAgain = await agent.startRun('hs-2', '/ws', '再来一次');
 check('重复 startRun 在旧 run 收尾后允许启动', () => assert.equal(startAgain.ok, true));
+
+// ── 场景 4：桌面端（Wails）不依赖 SSE，改用事件短轮询 ──────────────────────
+globalThis.location = { hostname: 'wails.localhost' };
+agent.initSession('hs-desktop');
+desktopState = { active: true, events: [] };
+const desktopStart = await agent.startRun('hs-desktop', '/ws', '桌面端消息');
+desktopState.events = [
+  { v: 1, seq: 1, ts: new Date().toISOString(), type: 'user.message', turnId: 'turn-hs-desktop', data: { text: '桌面端消息' } },
+  { v: 1, seq: 2, ts: new Date().toISOString(), type: 'model.delta', turnId: 'turn-hs-desktop', data: { step: 1, text: '桌面端' } },
+  { v: 1, seq: 3, ts: new Date().toISOString(), type: 'model.delta', turnId: 'turn-hs-desktop', data: { step: 1, text: '正常' } },
+];
+await waitFor(
+  () => agent.displayMessages('hs-desktop', []).some((m) => m.role === 'assistant' && m.text === '桌面端正常'),
+  '桌面端轮询流式文本',
+);
+desktopState.events.push(
+  { v: 1, seq: 4, ts: new Date().toISOString(), type: 'model.response', turnId: 'turn-hs-desktop', data: { step: 1, text: '桌面端正常', finishReason: 'stop' } },
+  { v: 1, seq: 5, ts: new Date().toISOString(), type: 'turn.completed', turnId: 'turn-hs-desktop', data: { reason: 'completed', steps: 1 } },
+);
+desktopState.active = false;
+await waitFor(() => closedSessions.includes('hs-desktop'), '桌面端轮询收尾');
+check('桌面端 Wails 通过短轮询收到模型消息并收尾', () => {
+  assert.equal(desktopStart.ok, true);
+  assert.ok(calls.some((c) => c.path === '/api/v1/harness/sessions/events' && c.query.includes('since=')));
+  assert.equal(agent.isRunning('hs-desktop'), false);
+  assert.equal(agent.status('hs-desktop').notice, '本轮完成');
+});
+delete globalThis.location;
 
 console.log(`harness-agent checks passed: ${passed}`);
