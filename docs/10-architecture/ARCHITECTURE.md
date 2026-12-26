@@ -3,9 +3,9 @@
 | 项 | 内容 |
 | --- | --- |
 | 文档编号 | BATON-ARC-001 |
-| 版本 | **V3.3**（单进程架构 + Harness agent 运行时 + 多来源模型配置） |
+| 版本 | **V3.4**（单进程架构 + Harness agent 运行时 + 多来源模型配置 + 桌面端本地 WebSocket 事件流） |
 | 状态 | 生效 |
-| 最后更新 | 2026-12-21 |
+| 最后更新 | 2026-12-23 |
 | 依赖文档 | `../01-plan/PROJECT-PLAN.md`、`../20-spec/API.md`、`../40-decisions/DECISIONS.md` |
 
 > V2.0 描述的是「Tauri 壳 + Node sidecar + 适配器插件」三进程模型。ADR-029 之后
@@ -63,6 +63,10 @@
 3. `application.New` 建 Wails 应用 → 建窗口，URL = `http://127.0.0.1:<port>/?token=…`。
 4. 托盘、`Ctrl+Shift+B`、单实例注册；关窗拦截为隐藏。
 5. 退出：托盘「退出」置位 → `app.Quit()` → `OnShutdown` 关服务。
+
+桌面模式另有 Harness 事件流：`desktop_windows.go` 启动 `server.StartHarnessStream(svc)`，只绑定
+`127.0.0.1:0` 的本地 WebSocket 服务（见 §9.1 / ADR-046），通过 `OnShutdown` 与 `defer` 关闭；
+Wails bindings、静态资源与 `/api/v1/harness/*` 同源 HTTP 不经过该端口。
 
 **关窗隐藏的落地方式（实测踩过）**：不能在 `WindowClosing` 事件里 `Cancel() + Hide()` ——
 Wails v3 的窗口会进入「已请求关闭」状态，之后 `Show()` 不生效（`IsVisible()` 恒 false），
@@ -168,7 +172,7 @@ gitignore）+ `go build -tags assets`。不带 tag 的 `go build` 走桩实现�
 | `agent/memory` / `agent/skills` / `agent/subagent` | 记忆加载/选择/召回、技能目录/按需加载、只读 Explore |
 | `agent/eval` + `testdata/agent/eval/tasks.json` | 20 个评估任务 schema（离线校验；真实 provider 评测待跑） |
 
-数据流：前端 `harness-agent.ts` 调用 `POST /harness/sessions/run` 启动 turn → loop 写入事件日志、调用 provider、按 Gate 执行工具并广播事件 → 前端通过 `GET /harness/sessions/events?follow=1`（SSE，失败降级轮询）渲染流式文本/工具卡片/审批/状态；旧会话投影继续写回 `<id>.json` 供列表与旧接口使用。桌面端：旧会话/消息接口走 Wails bindings，新 agent 接口由 `NewAssetHandler` 同源 HTTP 分发（无 token，与 `/fs/*` 同级信任边界）；浏览器（`baton serve`）全部走 Bearer 鉴权 HTTP。
+数据流：前端 `harness-agent.ts` 调用 `POST /harness/sessions/run` 启动 turn → loop 写入事件日志、调用 provider、按 Gate 执行工具并广播事件 → 浏览器端通过 `GET /harness/sessions/events?follow=1`（SSE，失败降级 `since` 轮询），桌面端通过本地 loopback WebSocket（`/api/v1/harness/events/ws`，`subscribe{sessionId,since}` + 事件重放，ADR-046）接收事件并渲染流式文本/工具卡片/审批/状态；旧会话投影继续写回 `<id>.json` 供列表与旧接口使用。桌面端：旧会话/消息接口走 Wails bindings，新 agent 接口由 `NewAssetHandler` 同源 HTTP 分发（无 token，与 `/fs/*` 同级信任边界）；浏览器（`baton serve`）全部走 Bearer 鉴权 HTTP；桌面本地事件流为独立 loopback 端口 + 随机 token（经 WebSocket subprotocol 传递）。
 
 模型配置：`BATON_HARNESS_MODEL`、`BATON_HARNESS_BASE_URL`、`BATON_HARNESS_API_KEY`（本地 base URL 可免 key），未配置时 `/run` 返回 400 并提示；`BATON_HARNESS_MODE` 可设默认权限模式（默认 `guarded`）。
 
@@ -182,7 +186,7 @@ gitignore）+ `go build -tags assets`。不带 tag 的 `go build` 走桩实现�
 - 前端：设置改为模态弹窗（`dropdown.ts` 统一原生 select 升级与自定义多选；左侧「模型与提供商」+ 通用分组，右侧详情，×/遮罩/Esc 关闭）；模型输入框自动检测模型目录、多选启用、当前模型下拉、连通测试；移除顶部标题栏（Wails 窗口改为 frameless，使用顶部拖拽条与侧栏头部拖动），输入区底部右侧依次为「余额/订阅已用额度 pill → 上下文回环 → 模型选择」+ 发送，最底部显示 `tok/s`。
 - 新会话草稿页（ADR-044/045）：左下模块标题简化为「工作区」（直接列 Baton Harness 工作区及其会话），`+` 进入 ZCode 风格草稿页：居中问候 + 输入框，左下工作区选择 chip（搜索弹层 + 选择本地文件夹），右侧模型选择器；草稿态隐藏上下文回环/余额/速率，工作区选择跟随文件树，发送时创建 Harness 会话并以所选模型启动首轮。常用模型按 `localStorage` 运行次数排序并默认选中，可在菜单中改选任意已启用模型。
 - 工作区分离（ADR-045）：Harness 拥有独立工作区注册表 `~/.baton/harness/workspaces.json` 与接口 `GET/POST /harness/workspaces`、`POST /harness/workspaces/pick`；选择任意本地文件夹即可建立/切换 Harness 工作区，无需外部工作区纳管；外部工作区模块继续只使用 `~/.baton/workspaces.json`，纳管/切换不影响 Harness 工作区、会话与侧栏列表。桌面壳注入原生文件夹选择器（Wails `Dialog.OpenFile`）。
-- 事件传输修正（ADR-045）：Wails v3.1 Windows WebView 的 AssetHandler 将响应缓冲到 `Finish`（无可用 Flush），`follow=1` SSE 在桌面端永远无法增量到达；桌面端 `harness-agent` 改为短轮询 `GET /harness/sessions/events?since=`（约 180ms），浏览器 `baton serve` 仍走 SSE；`ask_user` 工具消息直接渲染为可见的 Harness 提问消息。
+- 事件传输修正（ADR-045/046）：Wails v3.1 Windows WebView 的 AssetHandler 将响应缓冲到 `Finish`（无可用 Flush），`follow=1` SSE 在桌面端永远无法增量到达；桌面端在 Wails 壳内启动本地 loopback WebSocket 服务（`server.StartHarnessStream`，只监听 `127.0.0.1:0`），通过同源 `GET /harness/stream-info` 把 `ws://127.0.0.1:<port>/api/v1/harness/events/ws` 与随机 token 交给前端；handshake 校验 token（`baton.token.<hex>` subprotocol）+ Host + Origin 白名单。前端发送 `subscribe{sessionId,since}`，服务端先订阅 `Runner.Subscribe` 再重放 `events.jsonl` 中 `seq > since` 的事件并推送实时事件；断线/异常后前端带最新 `since` 重连重放，队列溢出断开以保证有界背压；浏览器 `baton serve` 仍走 SSE；`ask_user` 工具消息直接渲染为可见的 Harness 提问消息。
 
 ### 9.2 记忆写入、提取与 dream（2026-12-22）
 

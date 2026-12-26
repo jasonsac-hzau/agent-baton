@@ -7,6 +7,7 @@ import {
   apiHarnessApproval, apiHarnessCancel, apiHarnessEvents, apiHarnessInput,
   apiHarnessRun, streamHarnessEvents, isDesktop,
 } from './api.js';
+import { streamHarnessEventsWS } from './harness-ws.js';
 import type { HarnessEvent, HarnessLayerTokens, HarnessUsage, Message, MessageTool } from './types.js';
 
 export interface HarnessPendingApproval {
@@ -420,31 +421,63 @@ export class HarnessAgent {
       }
       if (ev.type === 'turn.started' && ev.turnId) run.turnId = ev.turnId;
       const data = ev.data ?? {};
+      const stepMessage = (step: number): Message => {
+        const id = `stream-${run.turnId}-${step}`;
+        let message = run.transient.find((item) => item.id === id);
+        if (message === undefined) {
+          message = { id, role: 'assistant', agent: 'harness', ts: this.nextTS(), text: '', reasoning: '', tools: [] };
+          run.transient.push(message);
+        }
+        return message;
+      };
       switch (ev.type) {
-        case 'model.delta': {
-          const step = Number(data.step ?? 0);
+        case 'model.request': {
+          // 首 token 前：先放出占位消息，由渲染层显示「模型正在响应…」。
+          const message = stepMessage(Number(data.step ?? 0));
+          if (message.text === '' && (message.reasoning ?? '') === '') message.pending = true;
+          break;
+        }
+        case 'model.reasoning.delta': {
           const delta = String(data.text ?? '');
           if (delta !== '') {
-            const id = `stream-${run.turnId}-${step}`;
-            let message = run.transient.find((item) => item.id === id);
-            if (message === undefined) {
-              message = { id, role: 'assistant', agent: 'harness', ts: this.nextTS(), text: '', tools: [] };
-              run.transient.push(message);
-            }
+            const message = stepMessage(Number(data.step ?? 0));
+            message.reasoning = `${message.reasoning ?? ''}${delta}`;
+            message.pending = false;
+          }
+          break;
+        }
+        case 'model.delta': {
+          const delta = String(data.text ?? '');
+          if (delta !== '') {
+            const message = stepMessage(Number(data.step ?? 0));
             message.text += delta;
+            message.pending = false;
           }
           break;
         }
         case 'model.response': {
           const step = Number(data.step ?? 0);
           const text = String(data.text ?? '');
+          const reasoning = String(data.reasoning ?? '');
+          const intermediate = Array.isArray(data.toolCalls) && data.toolCalls.length > 0;
           const id = `stream-${run.turnId}-${step}`;
-          const existing = run.transient.find((item) => item.id === id);
-          if (text !== '') {
-            if (existing !== undefined) existing.text = text;
-            else run.transient.push({ id, role: 'assistant', agent: 'harness', ts: this.nextTS(), text, tools: [] });
-          } else if (existing !== undefined && existing.text === '') {
-            run.transient = run.transient.filter((item) => item.id !== id);
+          let existing = run.transient.find((item) => item.id === id);
+          if (text !== '' || reasoning !== '') {
+            if (existing === undefined) {
+              existing = { id, role: 'assistant', agent: 'harness', ts: this.nextTS(), text: '', reasoning: '', tools: [] };
+              run.transient.push(existing);
+            }
+            if (text !== '') existing.text = text;
+            if (reasoning !== '') existing.reasoning = reasoning;
+            existing.pending = false;
+            existing.intermediate = intermediate;
+          } else if (existing !== undefined) {
+            if (existing.text === '' && (existing.reasoning ?? '') === '') {
+              run.transient = run.transient.filter((item) => item.id !== id);
+            } else {
+              existing.pending = false;
+              existing.intermediate = intermediate;
+            }
           }
           break;
         }
@@ -554,10 +587,8 @@ export class HarnessAgent {
     const controller = new AbortController();
     run.abort = controller;
     const signal = controller.signal;
+    const desktop = isDesktop();
 
-    // Wails Windows 的 WebView AssetHandler 会把整个响应体缓存到 Finish 才交给
-    // WebView2，无法边写边 flush（SSE 会一直挂住，前端永远收不到事件）。桌面端
-    // 改为短轮询同一事件日志（GET ?since=）；浏览器 `baton serve` 仍是真 SSE。
     const closeRun = (): void => {
       run.running = false;
       run.transient = [];
@@ -570,14 +601,18 @@ export class HarnessAgent {
       this.opts.onTurnClosed(sessionId);
     };
 
+    const consume = (ev: HarnessEvent): void => {
+      const last = this.since[sessionId] ?? 0;
+      if (ev.seq <= last) return;
+      this.since[sessionId] = ev.seq;
+      this.handleEvent(sessionId, ev);
+    };
+
     const pollOnce = async (): Promise<'closed' | 'active' | 'error'> => {
       try {
         const res = await apiHarnessEvents(sessionId, this.since[sessionId] ?? 0);
         if (!res.ok || res.data === undefined) return 'error';
-        for (const ev of res.data.events) {
-          this.since[sessionId] = Math.max(this.since[sessionId] ?? 0, ev.seq);
-          this.handleEvent(sessionId, ev);
-        }
+        for (const ev of res.data.events) consume(ev);
         if (!res.data.active && run.running && !run.finalizing) {
           closeRun();
           return 'closed';
@@ -592,27 +627,33 @@ export class HarnessAgent {
       let streamBroken = false;
       let failures = 0;
       while (!signal.aborted && run.running) {
-        if (isDesktop()) {
-          const status = await pollOnce();
-          if (signal.aborted || !run.running || status === 'closed') break;
-          failures = status === 'error' ? failures + 1 : 0;
-          if (failures >= 6) {
-            this.statusFor(sessionId).error = '连接事件流失败，请刷新重试';
-            run.running = false;
-            run.transient = [];
-            this.opts.onUpdate(sessionId);
-            break;
+        if (desktop) {
+          // 桌面端：本地 loopback WebSocket 推送（ADR-046）。断开/失败后用最新
+          // since 重连，服务端从事件日志重放补齐；连续失败才报错停止。
+          const since = this.since[sessionId] ?? 0;
+          try {
+            await streamHarnessEventsWS(sessionId, since, consume, signal, () => { failures = 0; });
+          } catch {
+            if (signal.aborted) break;
+            failures += 1;
+            if (failures >= 6) {
+              this.statusFor(sessionId).error = '连接事件流失败，请刷新重试';
+              run.running = false;
+              run.transient = [];
+              this.opts.onUpdate(sessionId);
+              break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, Math.min(800, 250 * failures)));
+            continue;
           }
-          await new Promise((resolve) => setTimeout(resolve, status === 'error' ? 650 : 180));
+          if (signal.aborted || !run.running) break;
+          await new Promise((resolve) => setTimeout(resolve, 250));
           continue;
         }
         const since = this.since[sessionId] ?? 0;
         try {
           if (streamBroken) throw new Error('poll-fallback');
-          await streamHarnessEvents(sessionId, since, (ev) => {
-            this.since[sessionId] = Math.max(this.since[sessionId] ?? 0, ev.seq);
-            this.handleEvent(sessionId, ev);
-          }, signal);
+          await streamHarnessEvents(sessionId, since, consume, signal);
           failures = 0;
         } catch {
           if (signal.aborted) break;

@@ -14,6 +14,8 @@
 | 聊天界面：好友列表 / 群聊 / 定位轨 / `since` 增量 | ✅ 稳态增量 ≈ 450 B / 8 ms |
 | 界面：侧栏（文件树 / 消息传递 / 功能模块 / 工作区与会话）+ 消息互动区 + 右侧文件面板 | ✅ ChatGPT 风格新布局（`.ts` 源码 → `tsc`） |
 | 本软件 Harness 工作区与会话 | ✅ 本地持久化 `~/.baton/harness/sessions/`，`/harness/sessions*` |
+| 桌面端 Harness 事件流 | ✅ 本地 loopback WebSocket（随机 token + Host/Origin 校验，按 `since` 重连续传）；浏览器 serve 仍走 SSE |
+| Harness 过程流 | ✅ 思考过程、工具调用、模型正在响应占位与结论全部推送渲染；结论前过程流默认展开、可手动折叠 |
 | 外部工作区 | ✅ 按 Harness 分类，`/external/workspaces` 提供工作区→会话摘要 |
 | 时间线 / 轮次 | 前端不单列页面（信息在群聊中体现）；后端 `/timeline` `/turns` 保留 |
 | 文件读写（含 `ifMtime` 冲突检测） | ✅ |

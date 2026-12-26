@@ -3,8 +3,8 @@
 | 项 | 内容 |
 | --- | --- |
 | 文档编号 | BATON-SPEC-001 |
-| 版本 | V1.7 |
-| 状态 | 生效（2026-12-23 工作区独立注册表、桌面端事件短轮询、ask_user 可见消息） |
+| 版本 | V1.9 |
+| 状态 | 生效（2026-12-23 模型思考过程/中间步骤事件与过程流渲染） |
 | 最后更新 | 2026-12-23 |
 | 依赖文档 | `../10-architecture/ARCHITECTURE.md`、`../20-spec/EVENT-MODEL.md` |
 
@@ -25,6 +25,10 @@
 > **V1.6 的变更**：新增 `POST /harness/config/discover`（模型目录自动探测 + 连通测试）；新增 `opencode-go` 预设与 OpenCode Go `/usage` 订阅额度（`subscription.quotas`）；设置页改为弹窗并统一自定义下拉/多选控件，主界面新增订阅额度/余额与底部 token 速率展示（ADR-043）。
 >
 > **V1.7 的变更**：Harness 工作区使用独立注册表 `~/.baton/harness/workspaces.json`，与外部工作区注册表 `~/.baton/workspaces.json` 完全分离；新增 `GET/POST /harness/workspaces` 与 `POST /harness/workspaces/pick`（桌面端原生文件夹选择器）；`POST /harness/sessions` 接受任意已存在的本地目录；Wails Windows 资产处理器无法流式 flush，桌面端 `harness-agent` 改为短轮询事件 JSON（浏览器 `baton serve` 仍用 SSE）；`ask_user` 工具消息渲染为可见的 Harness 提问消息（ADR-045）。
+>
+> **V1.8 的变更**：桌面端 Harness 事件流由短轮询改为 `127.0.0.1` 随机端口的本地 WebSocket（`/api/v1/harness/events/ws`，token 经 subprotocol、Host/Origin 校验、`subscribe{sessionId,since}` 重放 + 实时推送）；新增桌面同源 `GET /api/v1/harness/stream-info` 返回 WS 地址与临时 token；浏览器 `baton serve` 保持 SSE 不变（ADR-046）。
+>
+> **V1.9 的变更**：模型全流程事件补齐——`model.request` 发出后前端显示“模型正在响应…”占位；新增 `model.reasoning.delta` 流式思考过程事件；`model.response` 增加 `reasoning`（完整思考过程）与 `reasoningStreamed`，并保留 `toolCalls` 标记中间步骤；Provider 解析 OpenAI-compatible `reasoning_content`/`reasoning` 与 Anthropic `thinking`/`thinking_delta`；会话投影消息增加 `reasoning` / `intermediate`；前端结论前过程流（思考/工具调用/中间回复）默认展开、可手动折叠。
 
 
 ## 1 通用约定
@@ -471,9 +475,31 @@ GET /api/v1/external/workspaces?harness=workbuddy[&workspace=C:/sac/agent-baton]
 
 - 普通响应：`{ ok, sessionId, events: [...], lastSeq, active, activeTurnId?, usage }`（`events` 仅返回 `seq > since`）。
 - `follow=1`：`Content-Type: text/event-stream`，每帧 `id: <seq>\nevent: <type>\ndata: <Event JSON>\n\n`；已存在事件先补发，随后实时推送，15s 发 `: ping` 注释帧。
-- **桌面端说明（V1.7）**：Wails v3 Windows 的 WebView AssetHandler 将整个响应缓冲到 `Finish` 才交给 WebView2（ResponseWriter 不实现可用的 Flush），SSE 无法增量到达前端；桌面端前端固定使用普通 JSON 响应（`GET` 不带 `follow`）按 ~180ms 短轮询增量事件，浏览器 `baton serve` 仍使用 `follow=1` SSE。两种方式事件源自同一 `events.jsonl`，客户端以 `since=lastSeq` 续传。
-- `Event = { v: 1, seq, ts, type, turnId?, data? }`；事件类型见 `docs/60-harness/DESIGN.md` §3 与 `internal/agent/event`。`model.response` 仅含 `toolCalls`（如 `ask_user`）且 `text` 为空时，前端将 `ask_user` 的 `question/target` 渲染为可见的 Harness 消息。
+- **桌面端说明（V1.8，ADR-046）**：Wails v3 Windows 的 WebView AssetHandler 将整个响应缓冲到 `Finish` 才交给 WebView2，SSE 无法增量到达前端；桌面端改走本地 loopback WebSocket 事件流（见下方「桌面端事件 WebSocket」），不再轮询 events JSON。浏览器 `baton serve` 仍使用 `follow=1` SSE；两种传输事件均源自同一 `events.jsonl`，客户端以 `since=lastSeq` 续传与缺口补拉。
+- `Event = { v: 1, seq, ts, type, turnId?, data? }`；事件类型见 `docs/60-harness/DESIGN.md` §3 与 `internal/agent/event`。模型调用各阶段均产生事件：`model.request`（首 token 前，前端显示“模型正在响应…”）、`model.reasoning.delta`（`data: {step, text}` 思考过程增量）、`model.delta`（正文增量）、`model.response`（`reasoning` 完整思考过程、`reasoningStreamed`、`text` 正文、`toolCalls` 工具调用；`text` 为空且 `reasoning` 非空时前端保留思考消息）；`tool.call` / `tool.result` 推送工具流程。`model.response` 仅含 `toolCalls`（如 `ask_user`）且 `text` 为空时，前端将 `ask_user` 的 `question/target` 渲染为可见的 Harness 消息。
 - `usage` 字段：`{ requests, inputTokens, cachedInputTokens, outputTokens, totalTokens, compactions, compactionSavedTokens, toolCalls, toolFailures, turnCount }`。
+
+### GET /api/v1/harness/stream-info（V1.8，仅桌面模式）
+
+桌面端同源 GET（Wails AssetHandler，无 token；浏览器 `baton serve` 未注入该能力时返回 404）返回本地事件流信息：
+
+```jsonc
+{ "ok": true, "url": "ws://127.0.0.1:<port>/api/v1/harness/events/ws", "token": "<64 hex>" }
+```
+
+### WebSocket /api/v1/harness/events/ws（V1.8，仅桌面模式）
+
+监听 `127.0.0.1:0` 的随机端口，token 使用 `crypto/rand` 生成 32 字节 hex。
+
+- **握手**：只接受 GET；Host 只允许回环且端口与监听端口一致（`127.0.0.1` / `localhost` / `::1`）；Origin 只允许为空（非浏览器客户端）或 `http://wails.localhost` / `https://wails.localhost` / 同端口 `http://127.0.0.1:<port>` / `http://localhost:<port>`；`Sec-WebSocket-Protocol` 必须同时包含 `baton.v1` 与 `baton.token.<token>`（常量时间比较）。校验失败依次返回 400/401/403；成功后协商子协议 `baton.v1`。
+- **客户端 → 服务端 JSON**：
+  - `{ "op": "subscribe", "sessionId": "<id>", "since": <seq> }`：先 `Runner.Subscribe` 订阅，再读取 `events.jsonl` 按序重放 `seq > since`，随后推送实时事件；同一会话重复 subscribe 会替换旧订阅并从新 `since` 重放（用于重连/缺口修复）。
+  - `{ "op": "unsubscribe", "sessionId": "<id>" }`：取消该会话订阅。
+- **服务端 → 客户端 JSON**：
+  - `{ "type": "event", "sessionId": "<id>", "event": <Event> }`
+  - `{ "type": "error", "sessionId"?: "<id>", "message": "..." }`（会话不存在、非法消息等）
+- **生命周期与背压**：每连接 reader + writer goroutine，20s 服务端 ping 帧；每连接出站队列上限 256 帧，队列满或写失败即断开连接，前端带最新 `since` 重连并由 subscribe 重放补齐；单连接最多 16 个活动连接。
+- **失效/删除**：`stream-info` 仅由桌面壳注入；桌面退出/`OnShutdown` 时关闭监听与所有连接（端口释放）。浏览器模式不启动该服务。
 
 ### POST /api/v1/harness/sessions/cancel
 

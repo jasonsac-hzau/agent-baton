@@ -748,3 +748,66 @@ func TestPostTurnMemoryExtractionRulesAndHybrid(t *testing.T) {
 		}
 	})
 }
+
+func TestRunSyncReasoningEventsAndProjection(t *testing.T) {
+	p := provider.Responses(
+		provider.Response{Reasoning: "先分析", ToolCalls: []provider.ToolCall{{ID: "c1", Name: "read_file", Arguments: `{"path":"a.txt"}`}}},
+		provider.Response{Reasoning: "再总结", Content: "最终结论"},
+	)
+	r, ws := setupRunner(t, p, DefaultConfig())
+	result, err := r.RunSync(context.Background(), RunRequest{Workspace: ws, Text: "想一想"})
+	if err != nil {
+		t.Fatalf("RunSync 失败: %v", err)
+	}
+	events, err := r.Store.Read(result.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasoning strings.Builder
+	responses := make([]event.Event, 0, 2)
+	for _, item := range events {
+		switch item.Type {
+		case event.ModelReasoningDelta:
+			reasoning.WriteString(event.String(item.Data, "text"))
+		case event.ModelResponse:
+			responses = append(responses, item)
+		}
+	}
+	if reasoning.String() != "先分析再总结" {
+		t.Fatalf("reasoning 增量聚合不符: %q（事件 %v）", reasoning.String(), eventTypes(events))
+	}
+	if len(responses) != 2 {
+		t.Fatalf("应有 2 个 model.response，得到 %d", len(responses))
+	}
+	if event.String(responses[0].Data, "reasoning") != "先分析" || event.String(responses[1].Data, "reasoning") != "再总结" {
+		t.Fatalf("model.response reasoning 不符: %#v / %#v", responses[0].Data, responses[1].Data)
+	}
+	if event.String(responses[1].Data, "text") != "最终结论" {
+		t.Fatalf("最终结论文本不符: %#v", responses[1].Data)
+	}
+	if !event.BoolDefault(responses[0].Data, "reasoningStreamed", false) {
+		t.Fatalf("第一步应标记 reasoningStreamed: %#v", responses[0].Data)
+	}
+	session, err := harness.Load(result.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var intermediate, final *harness.Message
+	for index := range session.Messages {
+		msg := &session.Messages[index]
+		if msg.Role != "assistant" {
+			continue
+		}
+		if msg.Intermediate {
+			intermediate = msg
+		} else if msg.Text == "最终结论" {
+			final = msg
+		}
+	}
+	if intermediate == nil || intermediate.Reasoning != "先分析" || intermediate.Text != "" {
+		t.Fatalf("中间步骤投影不符: %#v", session.Messages)
+	}
+	if final == nil || final.Reasoning != "再总结" || final.Text != "最终结论" {
+		t.Fatalf("结论步骤投影不符: %#v", session.Messages)
+	}
+}

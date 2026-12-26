@@ -29,6 +29,9 @@ export interface Message {
   agent: string;
   ts: string;
   text: string;
+  reasoning?: string;
+  intermediate?: boolean;
+  pending?: boolean;
   tools: MessageTool[];
 }
 
@@ -298,6 +301,25 @@ export interface HarnessEventsResponse {
   active: boolean;
   activeTurnId?: string;
   usage: HarnessUsage;
+}
+
+export interface HarnessStreamInfoResponse {
+  ok: boolean;
+  url: string;
+  token: string;
+}
+
+export interface HarnessWSClientMessage {
+  op: 'subscribe' | 'unsubscribe';
+  sessionId: string;
+  since?: number;
+}
+
+export interface HarnessWSServerMessage {
+  type: 'event' | 'error';
+  sessionId?: string;
+  event?: HarnessEvent;
+  message?: string;
 }
 
 export interface HarnessUsageResponse {

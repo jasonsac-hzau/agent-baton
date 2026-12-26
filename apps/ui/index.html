@@ -75,6 +75,15 @@
 
   <!-- ==================== 右侧主区 ==================== -->
   <main class="main">
+    <!-- 桌面端（无边框窗口）标题栏：拖动区域 + ZCode 风格窗口控制按钮；浏览器 serve 模式下隐藏 -->
+    <header class="titlebar" id="titlebar" aria-label="窗口标题栏">
+      <span class="tb-title" id="tbTitle"></span>
+      <div class="window-controls" id="windowControls" hidden>
+        <button class="wc-btn" id="winMinBtn" type="button" title="最小化" aria-label="最小化窗口"></button>
+        <button class="wc-btn" id="winMaxBtn" type="button" title="最大化" aria-label="最大化或还原窗口"></button>
+        <button class="wc-btn wc-close" id="winCloseBtn" type="button" title="关闭窗口（隐藏到托盘）" aria-label="关闭窗口"></button>
+      </div>
+    </header>
     <button class="icon-btn tb-expand" id="expandBtn" type="button" title="展开侧栏（Ctrl+B）" aria-label="展开侧栏" hidden></button>
 
     <div class="main-body" id="mainBody">
@@ -239,7 +248,6 @@
   </div>
 </div>
 
-<div class="window-drag-bar" aria-hidden="true"></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="./app.js"></script>
 </body>

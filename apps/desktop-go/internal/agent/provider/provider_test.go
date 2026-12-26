@@ -20,8 +20,10 @@ func TestScriptedProvider(t *testing.T) {
 		Response{ToolCalls: []ToolCall{{ID: "c1", Name: "read_file", Arguments: `{"path":"a.txt"}`}}},
 	)
 	var deltas []string
-	first, err := p.Stream(context.Background(), Request{Model: "m", Messages: []Message{{Role: RoleUser, Content: "hi"}}}, func(delta string) {
-		deltas = append(deltas, delta)
+	first, err := p.Stream(context.Background(), Request{Model: "m", Messages: []Message{{Role: RoleUser, Content: "hi"}}}, func(delta StreamDelta) {
+		if delta.Kind == DeltaText {
+			deltas = append(deltas, delta.Text)
+		}
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +101,11 @@ func TestOpenAIStreamTextToolCallsAndUsage(t *testing.T) {
 		Messages:    []Message{{Role: RoleUser, Content: "read a.txt"}},
 		Tools:       []ToolSpec{{Name: "read_file", Description: "read", Parameters: map[string]any{"type": "object"}}},
 		Temperature: &temp,
-	}, func(delta string) { deltas = append(deltas, delta) })
+	}, func(delta StreamDelta) {
+		if delta.Kind == DeltaText {
+			deltas = append(deltas, delta.Text)
+		}
+	})
 	if err != nil {
 		t.Fatalf("调用失败: %v", err)
 	}
@@ -236,5 +242,94 @@ func TestEndpointNormalization(t *testing.T) {
 		if got := p.endpoint(); got != want {
 			t.Fatalf("endpoint(%q)=%q，期望 %q", base, got, want)
 		}
+	}
+}
+
+func TestScriptedProviderReasoning(t *testing.T) {
+	p := Responses(Response{Reasoning: "先思考", Content: "再回答"})
+	var kinds []StreamDeltaKind
+	var text, reasoning strings.Builder
+	resp, err := p.Stream(context.Background(), Request{Model: "m"}, func(delta StreamDelta) {
+		kinds = append(kinds, delta.Kind)
+		if delta.Kind == DeltaReasoning {
+			reasoning.WriteString(delta.Text)
+		} else {
+			text.WriteString(delta.Text)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Reasoning != "先思考" || resp.Content != "再回答" {
+		t.Fatalf("响应不符: %#v", resp)
+	}
+	if reasoning.String() != "先思考" || text.String() != "再回答" {
+		t.Fatalf("增量拼接不符: reasoning=%q text=%q", reasoning.String(), text.String())
+	}
+	if len(kinds) < 2 || kinds[0] != DeltaReasoning || kinds[len(kinds)-1] != DeltaText {
+		t.Fatalf("增量顺序不符: %#v", kinds)
+	}
+}
+
+func TestOpenAIStreamReasoning(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunks := []string{
+			`{"choices":[{"delta":{"reasoning_content":"先想"},"finish_reason":null}]}`,
+			`{"choices":[{"delta":{"reasoning":"一下"},"finish_reason":null}]}`,
+			`{"choices":[{"delta":{"content":"答案"},"finish_reason":"stop"}]}`,
+		}
+		for _, chunk := range chunks {
+			fmt.Fprintf(w, "data: %s\n\n", chunk)
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	p := NewOpenAI(OpenAIConfig{BaseURL: srv.URL, APIKey: "k", Model: "m"})
+	var kinds []StreamDeltaKind
+	var reasoning, text strings.Builder
+	resp, err := p.Stream(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}}, func(delta StreamDelta) {
+		kinds = append(kinds, delta.Kind)
+		if delta.Kind == DeltaReasoning {
+			reasoning.WriteString(delta.Text)
+		} else {
+			text.WriteString(delta.Text)
+		}
+	})
+	if err != nil {
+		t.Fatalf("调用失败: %v", err)
+	}
+	if resp.Reasoning != "先想一下" || resp.Content != "答案" {
+		t.Fatalf("响应不符: %#v", resp)
+	}
+	if reasoning.String() != "先想一下" || text.String() != "答案" {
+		t.Fatalf("增量不符: reasoning=%q text=%q", reasoning.String(), text.String())
+	}
+	if len(kinds) < 2 || kinds[0] != DeltaReasoning || kinds[len(kinds)-1] != DeltaText {
+		t.Fatalf("增量顺序不符: %#v", kinds)
+	}
+}
+
+func TestOpenAINonStreamJSONReasoning(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"model":"m","choices":[{"message":{"content":"结论","reasoning_content":"思考"},"finish_reason":"stop"}]}`)
+	}))
+	defer srv.Close()
+
+	p := NewOpenAI(OpenAIConfig{BaseURL: srv.URL, APIKey: "k", Model: "m"})
+	var kinds []StreamDeltaKind
+	resp, err := p.Stream(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}}, func(delta StreamDelta) {
+		kinds = append(kinds, delta.Kind)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Reasoning != "思考" || resp.Content != "结论" {
+		t.Fatalf("响应不符: %#v", resp)
+	}
+	if len(kinds) < 2 || kinds[0] != DeltaReasoning {
+		t.Fatalf("非流式 JSON 也应回放 reasoning 增量: %#v", kinds)
 	}
 }

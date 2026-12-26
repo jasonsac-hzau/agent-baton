@@ -34,9 +34,10 @@ const (
 	InputQueued   Type = "input.queued"
 	InputConsumed Type = "input.consumed"
 
-	ModelRequest  Type = "model.request"
-	ModelDelta    Type = "model.delta"
-	ModelResponse Type = "model.response"
+	ModelRequest        Type = "model.request"
+	ModelReasoningDelta Type = "model.reasoning.delta"
+	ModelDelta          Type = "model.delta"
+	ModelResponse       Type = "model.response"
 
 	ToolCall             Type = "tool.call"
 	ToolResult           Type = "tool.result"
@@ -69,7 +70,7 @@ const (
 var validTypes = map[Type]bool{
 	SessionStarted: true, TurnStarted: true, TurnCompleted: true, TurnAborted: true, TurnFailed: true,
 	UserMessage: true, InputQueued: true, InputConsumed: true,
-	ModelRequest: true, ModelDelta: true, ModelResponse: true,
+	ModelRequest: true, ModelReasoningDelta: true, ModelDelta: true, ModelResponse: true,
 	ToolCall: true, ToolResult: true, ToolApprovalRequest: true, ToolApprovalResolved: true, PolicyDecision: true,
 	ContextCompactionStart: true, ContextSummary: true, ContextCompactionEnd: true,
 	ContextReset: true, ContextMicrocompact: true, ContextPruned: true, ContextTrim: true,

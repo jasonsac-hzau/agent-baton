@@ -25,7 +25,8 @@ func ProjectMessages(events []event.Event) []Message {
 			})
 		case event.ModelResponse:
 			text := event.String(item.Data, "text")
-			if strings.TrimSpace(text) == "" {
+			reasoning := event.String(item.Data, "reasoning")
+			if strings.TrimSpace(text) == "" && strings.TrimSpace(reasoning) == "" {
 				continue
 			}
 			id := event.String(item.Data, "id")
@@ -33,7 +34,8 @@ func ProjectMessages(events []event.Event) []Message {
 				id = "a-" + itoa(item.Seq)
 			}
 			out = append(out, Message{
-				ID: id, Role: "assistant", Agent: "harness", TS: item.TS, Text: text, Tools: []ToolEntry{},
+				ID: id, Role: "assistant", Agent: "harness", TS: item.TS, Text: text,
+				Reasoning: reasoning, Intermediate: hasToolCallsData(item.Data), Tools: []ToolEntry{},
 			})
 		case event.ToolResult:
 			entry := toolEntryFromEvent(item)
@@ -44,6 +46,22 @@ func ProjectMessages(events []event.Event) []Message {
 		}
 	}
 	return out
+}
+
+// hasToolCallsData 判断 model.response 是否带工具调用（该步为中间步骤，
+// 其文本/思考过程属于结论前的过程流）。
+func hasToolCallsData(data map[string]any) bool {
+	if data == nil {
+		return false
+	}
+	switch calls := data["toolCalls"].(type) {
+	case []any:
+		return len(calls) > 0
+	case []map[string]any:
+		return len(calls) > 0
+	default:
+		return false
+	}
 }
 
 func itoa(value int64) string {

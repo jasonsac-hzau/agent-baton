@@ -97,6 +97,9 @@ func (s *Server) dispatchHarnessAgent(w http.ResponseWriter, r *http.Request, u 
 	case "/api/v1/harness/workspaces/pick":
 		s.handleHarnessWorkspacePick(w, r)
 		return true
+	case "/api/v1/harness/stream-info":
+		s.handleHarnessStreamInfo(w, r)
+		return true
 	}
 	return false
 }

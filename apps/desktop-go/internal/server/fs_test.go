@@ -113,12 +113,14 @@ func TestFsReadTooLarge(t *testing.T) {
 func TestFsReadBinaryAndNonUTF8(t *testing.T) {
 	srv, root := newFsServer(t)
 
-	nul := filepath.Join(root, "nul.bin")
-	if err := os.WriteFile(nul, []byte{0x00, 0x01, 0x02}, 0o644); err != nil {
+	// 文件名不能用 nul.*：Windows 把 NUL 及带扩展名的 NUL.* 当保留设备，
+	// 写入会被丢弃，读回空文件而误判成文本。
+	zero := filepath.Join(root, "zero.bin")
+	if err := os.WriteFile(zero, []byte{0x00, 0x01, 0x02}, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var body map[string]any
-	res := do(t, srv, http.MethodGet, fsPath(root, "nul.bin", "/api/v1/fs/read"), "test-token")
+	res := do(t, srv, http.MethodGet, fsPath(root, "zero.bin", "/api/v1/fs/read"), "test-token")
 	_ = json.NewDecoder(res.Body).Decode(&body)
 	if body["kind"] != "binary" {
 		t.Fatalf("NUL 文件期望 binary，得到 %v", body["kind"])

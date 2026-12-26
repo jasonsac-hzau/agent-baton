@@ -18,6 +18,7 @@ import type {
   HarnessSessionResponse,
   HarnessSessionsResponse,
   HarnessPickWorkspaceResponse,
+  HarnessStreamInfoResponse,
   HarnessWorkspacesResponse,
   MessagesResponse,
   RouteBacktestResponse,
@@ -421,6 +422,11 @@ export function apiHarnessRun(options: HarnessRunOptions): Promise<ApiResult<Har
 export function apiHarnessEvents(sessionId: string, since = 0): Promise<ApiResult<HarnessEventsResponse>> {
   const params = new URLSearchParams({ sessionId, since: String(since) });
   return harnessJson<HarnessEventsResponse>(`/api/v1/harness/sessions/events?${params.toString()}`);
+}
+
+/** 桌面端本地 WebSocket 事件流的地址与临时 token（浏览器 serve 不调用）。 */
+export function apiHarnessStreamInfo(): Promise<ApiResult<HarnessStreamInfoResponse>> {
+  return harnessJson<HarnessStreamInfoResponse>('/api/v1/harness/stream-info');
 }
 
 export function apiHarnessWorkspaces(): Promise<ApiResult<HarnessWorkspacesResponse>> {

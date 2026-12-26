@@ -789,12 +789,18 @@ func (j *job) execute() error {
 			}
 
 			var streamed strings.Builder
-			onDelta := func(delta string) {
-				if delta == "" {
+			var reasoning strings.Builder
+			onDelta := func(delta provider.StreamDelta) {
+				if delta.Text == "" {
 					return
 				}
-				streamed.WriteString(delta)
-				_, _ = r.emit(j.sessionID, j.turnID, event.ModelDelta, map[string]any{"step": steps, "text": delta})
+				if delta.Kind == provider.DeltaReasoning {
+					reasoning.WriteString(delta.Text)
+					_, _ = r.emit(j.sessionID, j.turnID, event.ModelReasoningDelta, map[string]any{"step": steps, "text": delta.Text})
+					return
+				}
+				streamed.WriteString(delta.Text)
+				_, _ = r.emit(j.sessionID, j.turnID, event.ModelDelta, map[string]any{"step": steps, "text": delta.Text})
 			}
 			callStarted := time.Now()
 			response, callErr := r.Provider.Stream(turnCtx, provider.Request{
@@ -865,10 +871,11 @@ func (j *job) execute() error {
 				tokensPerSecond = float64(int(float64(response.Usage.OutputTokens)*1000.0/float64(durationMs)*100+0.5)) / 100
 			}
 			responseData := map[string]any{
-				"step": steps, "text": response.Content, "finishReason": response.FinishReason,
+				"step": steps, "text": response.Content, "reasoning": response.Reasoning, "finishReason": response.FinishReason,
 				"provider": j.provider, "model": firstNonEmpty(response.Model, j.model), "usage": usageData,
 				"toolCalls": toolCallsToData(response.ToolCalls), "streamed": streamed.Len() > 0,
-				"durationMs": durationMs, "tokensPerSecond": tokensPerSecond,
+				"reasoningStreamed": reasoning.Len() > 0,
+				"durationMs":        durationMs, "tokensPerSecond": tokensPerSecond,
 			}
 			if response.RateLimits != nil {
 				responseData["rateLimits"] = response.RateLimits
@@ -876,7 +883,7 @@ func (j *job) execute() error {
 			if _, err := r.emit(j.sessionID, j.turnID, event.ModelResponse, responseData); err != nil {
 				return fail("event_error", err.Error())
 			}
-			if response.Content != "" || len(response.ToolCalls) == 0 {
+			if response.Content != "" || response.Reasoning != "" || len(response.ToolCalls) == 0 {
 				r.syncProjection(j.sessionID)
 			}
 

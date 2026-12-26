@@ -38,6 +38,14 @@ func runDesktop() error {
 
 	svc := server.NewService(root)
 
+	// Harness 事件流：仅监听 127.0.0.1 的随机端口 WebSocket，供桌面 WebView 订阅
+	// （Wails AssetHandler 会缓冲 SSE 响应，无法增量到达）。浏览器 serve 仍走 SSE。
+	streamSrv, err := server.StartHarnessStream(svc)
+	if err != nil {
+		return fmt.Errorf("启动本地事件流服务失败：%w", err)
+	}
+	defer func() { _ = streamSrv.Close() }()
+
 	var win *application.WebviewWindow
 	// 供 SingleInstance 回调引用（回调可能在 win 赋值之后才触发）
 	var showWindow func()
@@ -48,6 +56,9 @@ func runDesktop() error {
 		Name:        "Baton",
 		Description: "多智能体控制台",
 		Services:    []application.Service{application.NewService(svc)},
+		OnShutdown: func() {
+			_ = streamSrv.Close()
+		},
 		Assets: application.AssetOptions{
 			Handler: server.NewAssetHandler(svc, uiDir),
 		},

@@ -67,6 +67,7 @@ type Usage struct {
 // Response 是一次模型调用结果。
 type Response struct {
 	Content      string      `json:"content"`
+	Reasoning    string      `json:"reasoning,omitempty"`
 	ToolCalls    []ToolCall  `json:"toolCalls,omitempty"`
 	Usage        Usage       `json:"usage"`
 	FinishReason string      `json:"finishReason"`
@@ -74,8 +75,22 @@ type Response struct {
 	RateLimits   *RateLimits `json:"rateLimits,omitempty"`
 }
 
-// StreamFunc 接收文本增量（用于 UI 流式事件）。
-type StreamFunc func(delta string)
+// StreamDeltaKind 标识流式增量的种类（正文 / 思考过程）。
+type StreamDeltaKind string
+
+const (
+	DeltaText      StreamDeltaKind = "text"
+	DeltaReasoning StreamDeltaKind = "reasoning"
+)
+
+// StreamDelta 是模型流式返回的一段内容。
+type StreamDelta struct {
+	Kind StreamDeltaKind
+	Text string
+}
+
+// StreamFunc 接收流式增量（正文或思考过程）。
+type StreamFunc func(delta StreamDelta)
 
 // Provider 是模型提供方接口。
 type Provider interface {
@@ -217,7 +232,8 @@ func (s *Scripted) Stream(ctx context.Context, req Request, onDelta StreamFunc) 
 	if handler != nil {
 		resp, err := handler(req)
 		if err == nil {
-			emitContent(onDelta, resp.Content)
+			emitDelta(onDelta, DeltaReasoning, resp.Reasoning)
+			emitDelta(onDelta, DeltaText, resp.Content)
 		}
 		return resp, err
 	}
@@ -240,7 +256,8 @@ func (s *Scripted) Stream(ctx context.Context, req Request, onDelta StreamFunc) 
 		return Response{}, err
 	}
 	resp := step.Response
-	emitContent(onDelta, resp.Content)
+	emitDelta(onDelta, DeltaReasoning, resp.Reasoning)
+	emitDelta(onDelta, DeltaText, resp.Content)
 	if resp.Usage.TotalTokens == 0 {
 		resp.Usage.TotalTokens = resp.Usage.InputTokens + resp.Usage.OutputTokens
 	}
@@ -254,8 +271,8 @@ func (s *Scripted) Stream(ctx context.Context, req Request, onDelta StreamFunc) 
 	return resp, nil
 }
 
-// emitContent 把文本按块发给 onDelta，模拟流式输出。
-func emitContent(onDelta StreamFunc, content string) {
+// emitDelta 把文本按块发给 onDelta，模拟流式输出。
+func emitDelta(onDelta StreamFunc, kind StreamDeltaKind, content string) {
 	if onDelta == nil || content == "" {
 		return
 	}
@@ -266,6 +283,6 @@ func emitContent(onDelta StreamFunc, content string) {
 		if end > len(runes) {
 			end = len(runes)
 		}
-		onDelta(string(runes[start:end]))
+		onDelta(StreamDelta{Kind: kind, Text: string(runes[start:end])})
 	}
 }

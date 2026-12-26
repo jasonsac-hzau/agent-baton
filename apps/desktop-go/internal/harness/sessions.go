@@ -33,12 +33,14 @@ type ToolEntry struct {
 
 // Message 是会话里的一条消息，字段与 /messages 的 ChatMessage 一致。
 type Message struct {
-	ID    string      `json:"id"`
-	Role  string      `json:"role"`
-	Agent string      `json:"agent"`
-	TS    string      `json:"ts"`
-	Text  string      `json:"text"`
-	Tools []ToolEntry `json:"tools"`
+	ID           string      `json:"id"`
+	Role         string      `json:"role"`
+	Agent        string      `json:"agent"`
+	TS           string      `json:"ts"`
+	Text         string      `json:"text"`
+	Reasoning    string      `json:"reasoning,omitempty"`
+	Intermediate bool        `json:"intermediate,omitempty"`
+	Tools        []ToolEntry `json:"tools"`
 }
 
 // Session 是一个本软件 Harness 会话。

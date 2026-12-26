@@ -263,3 +263,5 @@
 - 追加交付（2026-12-23）：左下「工作区」与新会话草稿页（ZCode 风格）：`+` 切换草稿页、工作区选择弹层、模型常用排序/默认选择、发送时切换工作区并创建会话启动首轮（ADR-044）。
 - 追加交付（2026-12-23）：修复桌面端 SSE 被 Wails AssetHandler 缓冲导致无消息回复（桌面端改短轮询事件 JSON，浏览器保留 SSE）；`ask_user` 工具提问可见化（ADR-045）。
 - 追加交付（2026-12-23）：Harness 工作区独立注册表 `~/.baton/harness/workspaces.json`、`GET/POST /harness/workspaces` 与 `/workspaces/pick` 原生文件夹选择、前端工作区与外部工作区模块彻底分离（ADR-045、API V1.7）。
+- 追加交付（2026-12-23）：桌面端 Harness 事件流改本地 loopback WebSocket（`127.0.0.1:0`、token 经 subprotocol、Host/Origin 校验、`subscribe{sessionId,since}` 重放 + 实时推送 + 断线重连续传），移除 180ms 短轮询；浏览器 `baton serve` 保留 SSE（ADR-046、API V1.8）。
+- 追加交付（2026-12-23）：模型全流程事件与过程流——`model.request` 首 token 前占位、`model.reasoning.delta` 思考过程、`model.response` reasoning/中间步骤、Provider reasoning 解析、投影字段；前端思考/工具/中间消息收进默认展开且可折叠的过程块（API V1.9）。

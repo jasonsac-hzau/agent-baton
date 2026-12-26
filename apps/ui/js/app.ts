@@ -20,6 +20,7 @@ import { byId, closest, qs, qsa } from './dom.js';
 import { createFilePane } from './filepane.js';
 import { createFileTree } from './filetree.js';
 import { icon } from './icons.js';
+import { initWindowChrome } from './desktop-bridge.js';
 import { createHarnessAgent, type HarnessAgent, type HarnessStatus } from './harness-agent.js';
 import { enhanceSelects } from './dropdown.js';
 import {
@@ -140,6 +141,7 @@ const state = {
     datalens: { loading: true, error: '', groups: [] },
   } as Record<Agent, ExternalDataState>,
   routeCards: {} as Record<string, RouteResponse[]>,
+  collapsedProcess: {} as Record<string, boolean>,
   routeResult: null as RouteResponse | null,
   routeBacktest: null as RouteBacktestResponse | null,
   seen: {} as Record<string, string>,
@@ -321,7 +323,27 @@ function contactMeta(target: string): string {
 }
 
 function setTopbar(): void {
-  // 顶部标题/状态字段已移除；主区域直接承载当前视图。
+  // 浏览器模式无标题栏；桌面端标题栏只显示当前视图标题（其余字段已移除）。
+  const title = qs<HTMLElement>('#tbTitle');
+  if (title === null) return;
+  if (state.module === 'harness' && state.chatTarget === 'harness') {
+    if (state.harnessDraft) {
+      title.textContent = '新会话';
+      return;
+    }
+    const summary = findHarnessSessionSummary(state.harnessSession);
+    title.textContent = summary?.title || 'Harness';
+    return;
+  }
+  if (state.module === 'route') {
+    title.textContent = '路由推荐';
+    return;
+  }
+  if (state.module === 'workspaces') {
+    title.textContent = '外部工作区';
+    return;
+  }
+  title.textContent = 'Baton';
 }
 
 function syncView(): void {
@@ -1595,6 +1617,7 @@ function renderThread(): void {
     runningAgents,
     skipped,
     routeCards: state.routeCards[target] ?? [],
+    collapsedProcess: state.collapsedProcess,
     workspaceAlias: isHarnessContext() ? harnessWorkspaceAlias(state.harnessWorkspace) : workspaceAlias(),
   });
   stream.innerHTML = result.html;
@@ -2430,10 +2453,22 @@ function wireEvents(): void {
   });
   byId<HTMLElement>('routeBtn').addEventListener('click', () => { void showComposerRoute(); });
 
-  // 空态返回群聊
+  // 空态返回群聊 / 消息复制（ZCode 风格悬停操作行）
   byId<HTMLElement>('stream').addEventListener('click', (event) => {
     const target = event.target instanceof Element ? event.target : null;
-    if (target !== null && target.closest('[data-action="back-group"]') !== null) void openMessagePage('group');
+    if (target === null) return;
+    if (target.closest('[data-action="back-group"]') !== null) {
+      void openMessagePage('group');
+      return;
+    }
+    const copyBtn = target.closest<HTMLElement>('[data-copy-text]');
+    if (copyBtn !== null) {
+      const text = copyBtn.dataset.copyText ?? '';
+      if (text === '') return;
+      void copyText(text).then((copied) => {
+        toast(copied ? `已复制 ${text.length} 字` : '剪贴板不可用');
+      });
+    }
   });
 
   // 消息定位轨
@@ -2448,6 +2483,13 @@ function wireEvents(): void {
     qsa<HTMLElement>('.mm-dot', byId<HTMLElement>('minimap')).forEach((item) => item.classList.toggle('on', item === dot));
   });
   byId<HTMLElement>('stream').addEventListener('scroll', highlightMinimap);
+  // 结论前过程块默认展开；记录用户手动折叠状态，流式重渲染时不丢失。
+  byId<HTMLElement>('stream').addEventListener('toggle', (event) => {
+    const details = event.target instanceof HTMLDetailsElement ? event.target : null;
+    if (details === null || !details.classList.contains('process-block')) return;
+    const key = details.dataset.processKey ?? '';
+    if (key !== '') state.collapsedProcess[key] = !details.open;
+  }, true);
 
   // 外部工作区页面
   const extList = byId<HTMLElement>('extWorkspaceList');
@@ -2550,6 +2592,9 @@ function wireEvents(): void {
 function initIcons(): void {
   byId<HTMLElement>('collapseBtn').innerHTML = icon('panel-left', 18);
   byId<HTMLElement>('expandBtn').innerHTML = icon('panel-left', 18);
+  byId<HTMLElement>('winMinBtn').innerHTML = icon('minus', 16);
+  byId<HTMLElement>('winMaxBtn').innerHTML = `<span class="wc-max">${icon('win-maximize', 16)}</span><span class="wc-restore">${icon('win-restore', 16)}</span>`;
+  byId<HTMLElement>('winCloseBtn').innerHTML = icon('x', 16);
   byId<HTMLElement>('wsChev').innerHTML = icon('chevron-down', 15);
   byId<HTMLElement>('harnessModelChev').innerHTML = icon('chevron-down', 14);
   byId<HTMLElement>('sendBtn').innerHTML = icon('arrow-up', 18);
@@ -2568,6 +2613,7 @@ function initIcons(): void {
 
 async function init(): Promise<void> {
   captureToken();
+  void initWindowChrome();
   renderModuleNav();
   initIcons();
   state.seen = readSeen();

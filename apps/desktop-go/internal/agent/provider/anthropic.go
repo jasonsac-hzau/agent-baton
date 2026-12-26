@@ -322,14 +322,16 @@ type anthropicStreamEvent struct {
 		Usage *anthropicUsagePayload `json:"usage"`
 	} `json:"message"`
 	ContentBlock *struct {
-		Type string `json:"type"`
-		ID   string `json:"id"`
-		Name string `json:"name"`
-		Text string `json:"text"`
+		Type     string `json:"type"`
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Text     string `json:"text"`
+		Thinking string `json:"thinking"`
 	} `json:"content_block"`
 	Delta *struct {
 		Type        string `json:"type"`
 		Text        string `json:"text"`
+		Thinking    string `json:"thinking"`
 		PartialJSON string `json:"partial_json"`
 		StopReason  string `json:"stop_reason"`
 	} `json:"delta"`
@@ -377,6 +379,7 @@ func parseAnthropicSSE(ctx context.Context, body io.Reader, onDelta StreamFunc) 
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	var out Response
 	var text strings.Builder
+	var reasoning strings.Builder
 	toolBlocks := map[int]*anthropicToolBlock{}
 	toolOrder := []int{}
 	stopReason := ""
@@ -418,9 +421,12 @@ func parseAnthropicSSE(ctx context.Context, body io.Reader, onDelta StreamFunc) 
 				case "text":
 					if event.ContentBlock.Text != "" {
 						text.WriteString(event.ContentBlock.Text)
-						if onDelta != nil {
-							onDelta(event.ContentBlock.Text)
-						}
+						emitDelta(onDelta, DeltaText, event.ContentBlock.Text)
+					}
+				case "thinking":
+					if event.ContentBlock.Thinking != "" {
+						reasoning.WriteString(event.ContentBlock.Thinking)
+						emitDelta(onDelta, DeltaReasoning, event.ContentBlock.Thinking)
 					}
 				case "tool_use":
 					block := &anthropicToolBlock{id: event.ContentBlock.ID, name: event.ContentBlock.Name}
@@ -434,9 +440,16 @@ func parseAnthropicSSE(ctx context.Context, body io.Reader, onDelta StreamFunc) 
 				case "text_delta":
 					if event.Delta.Text != "" {
 						text.WriteString(event.Delta.Text)
-						if onDelta != nil {
-							onDelta(event.Delta.Text)
-						}
+						emitDelta(onDelta, DeltaText, event.Delta.Text)
+					}
+				case "thinking_delta":
+					thinking := event.Delta.Thinking
+					if thinking == "" {
+						thinking = event.Delta.Text
+					}
+					if thinking != "" {
+						reasoning.WriteString(thinking)
+						emitDelta(onDelta, DeltaReasoning, thinking)
 					}
 				case "input_json_delta":
 					if block := toolBlocks[event.Index]; block != nil {
@@ -470,6 +483,7 @@ func parseAnthropicSSE(ctx context.Context, body io.Reader, onDelta StreamFunc) 
 		}
 		return Response{}, err
 	}
+	out.Reasoning = reasoning.String()
 	out.Content = text.String()
 	for _, index := range toolOrder {
 		block := toolBlocks[index]
@@ -495,11 +509,12 @@ func parseAnthropicJSON(raw []byte, onDelta StreamFunc) (Response, error) {
 	var parsed struct {
 		Model   string `json:"model"`
 		Content []struct {
-			Type  string          `json:"type"`
-			Text  string          `json:"text"`
-			ID    string          `json:"id"`
-			Name  string          `json:"name"`
-			Input json.RawMessage `json:"input"`
+			Type     string          `json:"type"`
+			Text     string          `json:"text"`
+			Thinking string          `json:"thinking"`
+			ID       string          `json:"id"`
+			Name     string          `json:"name"`
+			Input    json.RawMessage `json:"input"`
 		} `json:"content"`
 		StopReason string                 `json:"stop_reason"`
 		Usage      *anthropicUsagePayload `json:"usage"`
@@ -516,10 +531,13 @@ func parseAnthropicJSON(raw []byte, onDelta StreamFunc) (Response, error) {
 	}
 	out := Response{Model: parsed.Model}
 	var text strings.Builder
+	var reasoning strings.Builder
 	for _, block := range parsed.Content {
 		switch block.Type {
 		case "text":
 			text.WriteString(block.Text)
+		case "thinking":
+			reasoning.WriteString(block.Thinking)
 		case "tool_use":
 			args := "{}"
 			if len(block.Input) > 0 {
@@ -528,10 +546,10 @@ func parseAnthropicJSON(raw []byte, onDelta StreamFunc) (Response, error) {
 			out.ToolCalls = append(out.ToolCalls, ToolCall{ID: block.ID, Name: block.Name, Arguments: args})
 		}
 	}
+	out.Reasoning = reasoning.String()
 	out.Content = text.String()
-	if onDelta != nil && out.Content != "" {
-		onDelta(out.Content)
-	}
+	emitDelta(onDelta, DeltaReasoning, out.Reasoning)
+	emitDelta(onDelta, DeltaText, out.Content)
 	out.FinishReason = mapAnthropicStopReason(parsed.StopReason, len(out.ToolCalls) > 0)
 	if parsed.Usage != nil {
 		out.Usage = anthropicUsageToUsage(parsed.Usage.InputTokens, parsed.Usage.CacheReadInputTokens, parsed.Usage.CacheCreationInputTokens, parsed.Usage.OutputTokens)

@@ -211,7 +211,11 @@ func TestAnthropicStreamRequestAndResponse(t *testing.T) {
 			{Role: RoleTool, ToolCallID: "toolu_0", Name: "read_file", Content: "file body"},
 		},
 		Tools: []ToolSpec{{Name: "read_file", Description: "read", Parameters: map[string]any{"type": "object"}}},
-	}, func(delta string) { deltas = append(deltas, delta) })
+	}, func(delta StreamDelta) {
+		if delta.Kind == DeltaText {
+			deltas = append(deltas, delta.Text)
+		}
+	})
 	if err != nil {
 		t.Fatalf("Anthropic 调用失败: %v", err)
 	}
@@ -326,5 +330,61 @@ func TestAnthropicRetryServerError(t *testing.T) {
 	resp, err := p.Stream(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}}, nil)
 	if err != nil || resp.Content != "retry ok" || calls != 2 || resp.FinishReason != "stop" {
 		t.Fatalf("重试结果不符: %#v err=%v calls=%d", resp, err, calls)
+	}
+}
+
+func TestAnthropicStreamThinking(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `event: message_start
+data: {"type":"message_start","message":{"model":"claude-test","usage":{"input_tokens":10,"output_tokens":0}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"先分析"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"结论"}}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":8}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+`)
+	}))
+	defer srv.Close()
+
+	p := NewAnthropic(AnthropicConfig{BaseURL: srv.URL, APIKey: "sk-ant-test", Model: "claude-test"})
+	var kinds []StreamDeltaKind
+	var reasoning, text strings.Builder
+	resp, err := p.Stream(context.Background(), Request{Messages: []Message{{Role: RoleUser, Content: "hi"}}}, func(delta StreamDelta) {
+		kinds = append(kinds, delta.Kind)
+		if delta.Kind == DeltaReasoning {
+			reasoning.WriteString(delta.Text)
+		} else {
+			text.WriteString(delta.Text)
+		}
+	})
+	if err != nil {
+		t.Fatalf("Anthropic 调用失败: %v", err)
+	}
+	if resp.Reasoning != "先分析" || resp.Content != "结论" {
+		t.Fatalf("响应不符: %#v", resp)
+	}
+	if reasoning.String() != "先分析" || text.String() != "结论" {
+		t.Fatalf("增量不符: reasoning=%q text=%q", reasoning.String(), text.String())
+	}
+	if len(kinds) < 2 || kinds[0] != DeltaReasoning || kinds[len(kinds)-1] != DeltaText {
+		t.Fatalf("增量顺序不符: %#v", kinds)
 	}
 }

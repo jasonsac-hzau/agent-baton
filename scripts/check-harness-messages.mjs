@@ -33,7 +33,7 @@ check('ask_user 工具消息渲染为可见的 Harness 提问', () => {
   assert.ok(!result.html.includes('<details class="tool-card"'));
 });
 
-check('普通工具消息仍渲染为折叠工具卡片', () => {
+check('普通工具消息渲染为默认展开的工具卡片', () => {
   const result = renderThreadHtml({
     ...base,
     target: 'harness',
@@ -45,8 +45,72 @@ check('普通工具消息仍渲染为折叠工具卡片', () => {
     ],
   });
   assert.ok(result.html.includes('tool-card'));
+  assert.ok(result.html.includes('<details class="tool-card" open'));
   assert.ok(result.html.includes('README.md'));
   assert.ok(!result.html.includes('ask-msg'));
+});
+
+check('结论前的思考与工具过程默认展开，结论独立显示', () => {
+  const messages = [
+    { id: 'u1', role: 'user', agent: 'user', ts: '2026-12-23T04:00:00.000Z', text: 'q', tools: [] },
+    {
+      id: 'a1', role: 'assistant', agent: 'harness', ts: '2026-12-23T04:00:01.000Z', text: '',
+      reasoning: '先分析问题', intermediate: true, pending: false, tools: [],
+    },
+    {
+      id: 't1', role: 'tool', agent: 'harness', ts: '2026-12-23T04:00:02.000Z', text: '',
+      tools: [{ kind: 'cmd', target: 'git status', summary: 'ok', failed: false }],
+    },
+    {
+      id: 'a2', role: 'assistant', agent: 'harness', ts: '2026-12-23T04:00:03.000Z', text: '最终结论',
+      reasoning: '再总结', intermediate: false, pending: false, tools: [],
+    },
+  ];
+  const result = renderThreadHtml({ ...base, target: 'harness', messages });
+  assert.ok(result.html.includes('<details class="process-block" open'));
+  assert.ok(result.html.includes('reasoning-text'));
+  assert.ok(result.html.includes('先分析问题'));
+  assert.ok(result.html.includes('再总结'));
+  assert.ok(result.html.includes('<details class="tool-card" open'));
+  assert.ok(result.html.includes('最终结论'));
+  const processPos = result.html.indexOf('class="process-block"');
+  const conclusionPos = result.html.indexOf('>最终结论<');
+  assert.ok(processPos >= 0 && conclusionPos > processPos);
+  assert.ok(result.html.indexOf('</details>', conclusionPos - 1000) >= 0 || conclusionPos > processPos);
+});
+
+check('过程块可被用户折叠（collapsedProcess 保持折叠状态）', () => {
+  const result = renderThreadHtml({
+    ...base,
+    target: 'harness',
+    collapsedProcess: { 'process-a1': true },
+    messages: [
+      {
+        id: 'a1', role: 'assistant', agent: 'harness', ts: '2026-12-23T04:00:01.000Z', text: '结论',
+        reasoning: '先思考', intermediate: false, pending: false, tools: [],
+      },
+    ],
+  });
+  assert.ok(result.html.includes('data-process-key="process-a1"'));
+  assert.ok(!result.html.includes('<details class="process-block" open'));
+  assert.ok(result.html.includes('<details class="process-block"'));
+  assert.ok(result.html.includes('最终') || result.html.includes('结论'));
+});
+
+check('首 token 前显示模型正在响应占位（默认展开）', () => {
+  const result = renderThreadHtml({
+    ...base,
+    target: 'harness',
+    messages: [
+      {
+        id: 'a-pending', role: 'assistant', agent: 'harness', ts: '2026-12-23T04:00:01.000Z',
+        text: '', reasoning: '', pending: true, tools: [],
+      },
+    ],
+  });
+  assert.ok(result.html.includes('<details class="process-block" open'));
+  assert.ok(result.html.includes('模型正在响应…'));
+  assert.ok(result.html.includes('running-dots'));
 });
 
 console.log(`harness-messages checks passed: ${passed}`);

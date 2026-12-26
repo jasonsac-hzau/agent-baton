@@ -116,11 +116,13 @@ type openAIStreamOpts struct {
 }
 
 type openAIMessage struct {
-	Role       string           `json:"role"`
-	Content    string           `json:"content"`
-	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string           `json:"tool_call_id,omitempty"`
-	Name       string           `json:"name,omitempty"`
+	Role             string           `json:"role"`
+	Content          string           `json:"content"`
+	ReasoningContent string           `json:"reasoning_content,omitempty"`
+	Reasoning        string           `json:"reasoning,omitempty"`
+	ToolCalls        []openAIToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string           `json:"tool_call_id,omitempty"`
+	Name             string           `json:"name,omitempty"`
 }
 
 type openAIToolCall struct {
@@ -331,8 +333,10 @@ type sseChunk struct {
 	Model   string `json:"model"`
 	Choices []struct {
 		Delta struct {
-			Content   string `json:"content"`
-			ToolCalls []struct {
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
+			ToolCalls        []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Type     string `json:"type"`
@@ -357,6 +361,7 @@ func parseSSEStream(ctx context.Context, body io.Reader, onDelta StreamFunc) (Re
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	var out Response
 	var builder strings.Builder
+	var reasoning strings.Builder
 	toolByIndex := map[int]*ToolCall{}
 	toolOrder := []int{}
 
@@ -392,11 +397,17 @@ func parseSSEStream(ctx context.Context, body io.Reader, onDelta StreamFunc) (Re
 			out.Usage = toUsage(chunk.Usage)
 		}
 		for _, choice := range chunk.Choices {
+			deltaReasoning := choice.Delta.ReasoningContent
+			if deltaReasoning == "" {
+				deltaReasoning = choice.Delta.Reasoning
+			}
+			if deltaReasoning != "" {
+				reasoning.WriteString(deltaReasoning)
+				emitDelta(onDelta, DeltaReasoning, deltaReasoning)
+			}
 			if choice.Delta.Content != "" {
 				builder.WriteString(choice.Delta.Content)
-				if onDelta != nil {
-					onDelta(choice.Delta.Content)
-				}
+				emitDelta(onDelta, DeltaText, choice.Delta.Content)
 			}
 			for _, delta := range choice.Delta.ToolCalls {
 				call := toolByIndex[delta.Index]
@@ -414,11 +425,17 @@ func parseSSEStream(ctx context.Context, body io.Reader, onDelta StreamFunc) (Re
 				call.Arguments += delta.Function.Arguments
 			}
 			if choice.Message != nil {
+				messageReasoning := choice.Message.ReasoningContent
+				if messageReasoning == "" {
+					messageReasoning = choice.Message.Reasoning
+				}
+				if messageReasoning != "" && reasoning.Len() == 0 {
+					reasoning.WriteString(messageReasoning)
+					emitDelta(onDelta, DeltaReasoning, messageReasoning)
+				}
 				if choice.Message.Content != "" && builder.Len() == 0 {
 					builder.WriteString(choice.Message.Content)
-					if onDelta != nil {
-						onDelta(choice.Message.Content)
-					}
+					emitDelta(onDelta, DeltaText, choice.Message.Content)
 				}
 				for index, call := range choice.Message.ToolCalls {
 					item := toolByIndex[index]
@@ -443,6 +460,7 @@ func parseSSEStream(ctx context.Context, body io.Reader, onDelta StreamFunc) (Re
 		}
 		return Response{}, err
 	}
+	out.Reasoning = reasoning.String()
 	out.Content = builder.String()
 	for _, index := range toolOrder {
 		call := toolByIndex[index]
@@ -490,6 +508,10 @@ func parseNonStreamJSON(raw []byte, onDelta StreamFunc) (Response, error) {
 	if len(parsed.Choices) > 0 {
 		choice := parsed.Choices[0]
 		out.Content = choice.Message.Content
+		out.Reasoning = choice.Message.ReasoningContent
+		if out.Reasoning == "" {
+			out.Reasoning = choice.Message.Reasoning
+		}
 		out.FinishReason = choice.FinishReason
 		for index, call := range choice.Message.ToolCalls {
 			id := call.ID
@@ -509,6 +531,7 @@ func parseNonStreamJSON(raw []byte, onDelta StreamFunc) (Response, error) {
 	if out.Usage.TotalTokens == 0 {
 		out.Usage.TotalTokens = out.Usage.InputTokens + out.Usage.OutputTokens
 	}
-	emitContent(onDelta, out.Content)
+	emitDelta(onDelta, DeltaReasoning, out.Reasoning)
+	emitDelta(onDelta, DeltaText, out.Content)
 	return out, nil
 }

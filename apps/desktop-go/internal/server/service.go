@@ -43,6 +43,9 @@ type Service struct {
 	Providers *providers.Manager
 	// WorkspacePicker 是桌面壳注入的原生文件夹选择器；浏览器 serve 下为空。
 	WorkspacePicker func() (string, error)
+	// HarnessStreamInfo 是桌面壳启动的本地 WebSocket 事件流地址与临时 token；
+	// 仅桌面模式注入，浏览器 serve 仍走 SSE。
+	HarnessStreamInfo func() (url string, token string)
 }
 
 // NewService 构造业务服务；root 是缺省工作区（注册表为空时的兜底）。

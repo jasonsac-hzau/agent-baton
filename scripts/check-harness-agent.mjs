@@ -42,6 +42,9 @@ globalThis.fetch = async (input, init = {}) => {
     pendingApprovals.clear();
     return jsonResponse({ ok: true, sessionId: body.sessionId, turnId: `turn-${body.sessionId}`, workspace: body.workspace, mode: 'guarded', model: 'm' });
   }
+  if (url.pathname === '/api/v1/harness/stream-info') {
+    return jsonResponse({ ok: true, url: 'ws://127.0.0.1:43210/api/v1/harness/events/ws', token: 'test-token' });
+  }
   if (url.pathname === '/api/v1/harness/sessions/events' && url.searchParams.get('follow') === '1') {
     const sessionId = url.searchParams.get('sessionId');
     const body = new ReadableStream({
@@ -136,6 +139,32 @@ check('startRun 成功并产生乐观用户消息', () => {
 });
 
 const controller1 = await waitController('hs-1');
+pushFrame('hs-1', eventFrame('model.request', {
+  step: 1, provider: 'openai', model: 'mock-model', estimatedInputTokens: 120, usableTokens: 340,
+}, { turnId: 'turn-hs-1' }));
+await waitFor(() => agent.run('hs-1')?.transient.some((m) => m.id === 'stream-turn-hs-1-1' && m.pending === true), '模型响应占位');
+check('model.request 推送后出现“模型正在响应”占位消息', () => {
+  const placeholder = agent.run('hs-1').transient.find((m) => m.id === 'stream-turn-hs-1-1');
+  assert.ok(placeholder);
+  assert.equal(placeholder.pending, true);
+  assert.equal(placeholder.text, '');
+  assert.equal(placeholder.reasoning, '');
+});
+
+pushFrame('hs-1', eventFrame('model.reasoning.delta', { step: 1, text: '先想' }, { turnId: 'turn-hs-1' }));
+pushFrame('hs-1', eventFrame('model.reasoning.delta', { step: 1, text: '一下' }, { turnId: 'turn-hs-1' }));
+await waitFor(
+  () => agent.run('hs-1')?.transient.some((m) => m.id === 'stream-turn-hs-1-1' && m.reasoning === '先想一下'),
+  '思考过程流式更新',
+);
+check('model.reasoning.delta 累积思考过程并清除占位', () => {
+  const message = agent.run('hs-1').transient.find((m) => m.id === 'stream-turn-hs-1-1');
+  assert.ok(message);
+  assert.equal(message.reasoning, '先想一下');
+  assert.equal(message.pending, false);
+  assert.equal(message.text, '');
+});
+
 pushFrame('hs-1', eventFrame('metrics.checkpoint', {
   step: 1, u: 0.35, level: 'ok', epoch: 0, estimatedInputTokens: 120, usableTokens: 340,
   contextWindow: 400, layers: [{ layer: 'L0_core', tokens: 210 }],
@@ -150,6 +179,8 @@ check('metrics 与流式增量更新到状态/瞬态消息', () => {
   assert.equal(status.layers[0].layer, 'L0_core');
   const messages = agent.displayMessages('hs-1', []);
   assert.deepEqual(messages.map((m) => [m.role, m.text]), [['user', '检查 git 版本'], ['assistant', '你好']]);
+  assert.equal(messages[1].reasoning, '先想一下');
+  assert.equal(messages[1].pending, false);
 });
 
 pushFrame('hs-1', eventFrame('model.response', {
@@ -257,32 +288,142 @@ check('turn.aborted 收尾并设置取消提示', () => {
 const startAgain = await agent.startRun('hs-2', '/ws', '再来一次');
 check('重复 startRun 在旧 run 收尾后允许启动', () => assert.equal(startAgain.ok, true));
 
-// ── 场景 4：桌面端（Wails）不依赖 SSE，改用事件短轮询 ──────────────────────
+// ── 场景 4：桌面端（Wails）通过本地 loopback WebSocket 流式接收事件 ─────────
+let wsSockets = [];
+let wsSubscriptions = [];
+let desktopSeq = 0;
+
+class FakeWebSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+
+  constructor(url, protocols) {
+    this.url = url;
+    this.protocols = Array.isArray(protocols) ? [...protocols] : [protocols];
+    this.readyState = FakeWebSocket.CONNECTING;
+    this.onopen = null;
+    this.onmessage = null;
+    this.onclose = null;
+    this.onerror = null;
+    this.sessionId = '';
+    this.lastSent = 0;
+    this.closed = false;
+    wsSockets.push(this);
+    setTimeout(() => {
+      if (this.closed) return;
+      this.readyState = FakeWebSocket.OPEN;
+      this.onopen?.({});
+    }, 0);
+  }
+
+  send(raw) {
+    if (this.readyState !== FakeWebSocket.OPEN) return;
+    const msg = JSON.parse(String(raw));
+    if (msg.op !== 'subscribe' || msg.sessionId !== 'hs-desktop') return;
+    this.sessionId = msg.sessionId;
+    this.lastSent = Number(msg.since ?? 0);
+    wsSubscriptions.push({
+      socket: this, url: this.url, protocols: this.protocols,
+      sessionId: msg.sessionId, since: this.lastSent,
+    });
+    for (const ev of desktopState.events) {
+      if (ev.seq > this.lastSent) this.deliver(ev);
+    }
+  }
+
+  deliver(ev) {
+    if (this.closed || this.readyState !== FakeWebSocket.OPEN) return;
+    this.lastSent = Math.max(this.lastSent, ev.seq);
+    this.onmessage?.({ data: JSON.stringify({ type: 'event', sessionId: 'hs-desktop', event: ev }) });
+  }
+
+  close(code = 1000, reason = '') {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code, reason, wasClean: true });
+  }
+
+  drop() {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code: 1006, reason: 'connection lost', wasClean: false });
+  }
+}
+
+function pushDesktopEvent(type, data, turnId = 'turn-hs-desktop') {
+  const ev = { v: 1, seq: ++desktopSeq, ts: new Date().toISOString(), type, turnId, data };
+  desktopState.events.push(ev);
+  for (const sock of wsSockets) {
+    if (sock.closed || sock.readyState !== FakeWebSocket.OPEN || sock.sessionId !== 'hs-desktop') continue;
+    if (sock.lastSent >= ev.seq) continue;
+    sock.deliver(ev);
+  }
+  return ev;
+}
+
+const originalWebSocket = globalThis.WebSocket;
+globalThis.WebSocket = FakeWebSocket;
 globalThis.location = { hostname: 'wails.localhost' };
 agent.initSession('hs-desktop');
 desktopState = { active: true, events: [] };
+desktopSeq = 0;
+wsSockets = [];
+wsSubscriptions = [];
 const desktopStart = await agent.startRun('hs-desktop', '/ws', '桌面端消息');
-desktopState.events = [
-  { v: 1, seq: 1, ts: new Date().toISOString(), type: 'user.message', turnId: 'turn-hs-desktop', data: { text: '桌面端消息' } },
-  { v: 1, seq: 2, ts: new Date().toISOString(), type: 'model.delta', turnId: 'turn-hs-desktop', data: { step: 1, text: '桌面端' } },
-  { v: 1, seq: 3, ts: new Date().toISOString(), type: 'model.delta', turnId: 'turn-hs-desktop', data: { step: 1, text: '正常' } },
-];
+await waitFor(() => wsSubscriptions.some((item) => item.sessionId === 'hs-desktop'), '桌面端 WebSocket 订阅');
+check('桌面端 WS 用 subprotocol 携带 token 并发送 subscribe', () => {
+  assert.equal(desktopStart.ok, true);
+  const first = wsSubscriptions.find((item) => item.sessionId === 'hs-desktop');
+  assert.equal(first.url, 'ws://127.0.0.1:43210/api/v1/harness/events/ws');
+  assert.deepEqual(first.protocols, ['baton.v1', 'baton.token.test-token']);
+  assert.equal(first.since, 0);
+});
+
+pushDesktopEvent('model.request', { step: 1, provider: 'openai', model: 'm' });
+pushDesktopEvent('model.reasoning.delta', { step: 1, text: '桌面端思考' });
+await waitFor(
+  () => agent.run('hs-desktop')?.transient.some((m) => m.reasoning === '桌面端思考'),
+  '桌面端推理事件',
+);
+pushDesktopEvent('user.message', { text: '桌面端消息' });
+pushDesktopEvent('model.delta', { step: 1, text: '桌面端' });
+pushDesktopEvent('model.delta', { step: 1, text: '正常' });
 await waitFor(
   () => agent.displayMessages('hs-desktop', []).some((m) => m.role === 'assistant' && m.text === '桌面端正常'),
-  '桌面端轮询流式文本',
+  '桌面端 WS 流式文本',
 );
-desktopState.events.push(
-  { v: 1, seq: 4, ts: new Date().toISOString(), type: 'model.response', turnId: 'turn-hs-desktop', data: { step: 1, text: '桌面端正常', finishReason: 'stop' } },
-  { v: 1, seq: 5, ts: new Date().toISOString(), type: 'turn.completed', turnId: 'turn-hs-desktop', data: { reason: 'completed', steps: 1 } },
+const firstSocket = wsSubscriptions.find((item) => item.sessionId === 'hs-desktop').socket;
+firstSocket.drop();
+await waitFor(
+  () => wsSubscriptions.filter((item) => item.sessionId === 'hs-desktop').length >= 2,
+  '桌面端 WS 重连',
 );
+const resumed = wsSubscriptions.filter((item) => item.sessionId === 'hs-desktop').at(-1);
+check('桌面端 WS 断开后带最新 seq 重连续传', () => {
+  // 桌面端在前 3 条后又收到 model.request + reasoning + user + 2 deltas，共 7 条。
+  assert.equal(resumed.since, desktopSeq);
+});
+
 desktopState.active = false;
-await waitFor(() => closedSessions.includes('hs-desktop'), '桌面端轮询收尾');
-check('桌面端 Wails 通过短轮询收到模型消息并收尾', () => {
-  assert.equal(desktopStart.ok, true);
-  assert.ok(calls.some((c) => c.path === '/api/v1/harness/sessions/events' && c.query.includes('since=')));
+pushDesktopEvent('model.response', { step: 1, text: '桌面端正常', finishReason: 'stop' });
+pushDesktopEvent('turn.completed', { reason: 'completed', steps: 1 });
+await waitFor(() => closedSessions.includes('hs-desktop'), '桌面端 WS 收尾');
+check('桌面端 WS 收尾且不再轮询事件 JSON', () => {
   assert.equal(agent.isRunning('hs-desktop'), false);
   assert.equal(agent.status('hs-desktop').notice, '本轮完成');
+  const streamInfoCalls = calls.filter((c) => c.path === '/api/v1/harness/stream-info');
+  assert.equal(streamInfoCalls.length, 1);
+  const desktopEventFetches = calls.filter(
+    (c) => c.path === '/api/v1/harness/sessions/events' && c.query.includes('sessionId=hs-desktop'),
+  );
+  assert.ok(desktopEventFetches.length <= 2, `桌面端事件 JSON 请求过多: ${desktopEventFetches.length}`);
 });
+if (originalWebSocket === undefined) delete globalThis.WebSocket;
+else globalThis.WebSocket = originalWebSocket;
 delete globalThis.location;
 
 console.log(`harness-agent checks passed: ${passed}`);

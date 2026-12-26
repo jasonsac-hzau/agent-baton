@@ -982,3 +982,23 @@
 6. **`ask_user` 可见化**：模型只返回 `ask_user` 工具调用（`text` 为空）时，前端把 `target/question` 渲染为普通 Harness 消息气泡（`ask-msg/ask-question`），普通工具调用仍折叠为工具卡片。
 
 **后果**：正面——桌面端能实时收到流式文本、工具卡片与轮次结束；Harness 与外部工作区彻底解耦，新会话像常见 coding agent 一样直接选本地文件夹；模型追问不再被误判为“无响应”。负面——桌面端事件延迟约 200ms 且增加本地 JSON 轮询请求（事件日志内存读取、成本低）；旧版 Harness 会话所属工作区通过合并逻辑仍可见但不会自动加入 Harness 注册表直到下次创建/选择；外部模块与 Harness 各自显示当前工作区，切模块时文件树会跟随切换。
+
+## ADR-046 桌面端 Harness 事件流改本地 loopback WebSocket（替代短轮询）
+
+| 项 | 内容 |
+| --- | --- |
+| 状态 | 已采纳 |
+| 日期 | 2026-12-23 |
+| 关联 | `../../apps/desktop-go/internal/server/harness_stream.go`、`../../apps/desktop-go/internal/server/service.go`、`../../apps/desktop-go/cmd/baton/desktop_windows.go`、`../../apps/ui/js/{harness-ws,harness-agent,api,types}.ts`、`../20-spec/API.md` §2.21、`../10-architecture/ARCHITECTURE.md` §3/§9.1 |
+
+**背景**：ADR-045 决策 1 为绕过 Wails Windows AssetHandler 的响应缓冲改用 180ms 短轮询，延迟高、请求冗余。参考 codex app-server（持久 JSON-RPC 通道 + 服务端通知 + `thread/resume` 重放）与 dsh（Gateway WebSocket mux + `RemoteJournalStream` 游标/缺口修复/重连 generation）后，选定本地 loopback WebSocket 作为桌面端事件传输。
+
+**决策**：
+
+1. **本地 WebSocket 服务**：新增 `internal/server/harness_stream.go`，桌面模式由 `cmd/baton/desktop_windows.go` 在 `application.New` 前调用 `StartHarnessStream(svc)` 启动；只绑定 `127.0.0.1:0`（随机端口），`OnShutdown`/`defer` 时关闭监听、连接与订阅。浏览器 `baton serve` 不启动该服务，继续使用 SSE。
+2. **认证与边界**：`crypto/rand` 32 字节 hex token 经 WebSocket subprotocol `baton.token.<token>` 传递（不放 URL/query），同时要求 `baton.v1` 协议版本；服务端 `HostAllowed` 校验回环 Host + 监听端口，手动校验 Origin（空、`*.wails.localhost` 或同端口回环 http/https/wails）；常量时间比较 token；校验失败 400/401/403。页面通过桌面同源 `GET /api/v1/harness/stream-info` 读取 `{url, token}`。
+3. **订阅协议与恢复**：JSON text frames；客户端发 `{op:"subscribe", sessionId, since}` / `{op:"unsubscribe", sessionId}`；服务端先 `Runner.Subscribe` 再 `Store.Read` 重放 `seq > since` 并推送实时事件，重复 subscribe 替换旧订阅并从新 since 重放；服务端发 `{type:"event", sessionId, event}` 与 `{type:"error", sessionId?, message}`。每连接一个 reader + 一个 writer goroutine，20s ping，出站队列上限 256 帧，溢出/写失败即断开；客户端带最新 `since` 指数退避重连并由 subscribe 重放补齐，正常以 `turn.completed/failed/aborted` 收尾。
+4. **前端**：新增 `harness-ws.ts`（`streamHarnessEventsWS`，懒加载并缓存 stream-info，连接时读取全局 `WebSocket` 以便测试注入，检测 `seq` 缺口自动重发 subscribe 重放）；`harness-agent.ts` 桌面分支由 180ms 轮询改为 WS 连接/重连循环（连续 6 次失败才报错），浏览器分支保留 SSE + `since` 轮询降级；`HarnessAgent` 的 `sync`/`finalizeTurn` 仍用同源 `GET events?since=` 作为状态检查。
+5. **替代关系**：本 ADR 替代 ADR-045 决策 1 的“桌面端短轮询”（历史条目保留不改）；ADR-045 其余决策（Harness 工作区独立、本地文件夹选择、`ask_user` 可见化）继续生效。
+
+**后果**：正面——桌面端事件改为服务端推送，消除 180ms 定时轮询与高频请求；token 不进 URL、只绑定回环且不受 Wails AssetHandler 缓冲影响；断线/刷新可通过事件日志 `since` 无损重放；协议与 codex/dsh 的持久通道 + 游标恢复思路一致；前端仅桌面传输变化，浏览器 SSE 路径不变。负面——桌面端重新引入一个随机 loopback 端口与凭据（需长期维护 token/Origin/Host 校验与关闭清理）；每会话一个 WS 连接且依赖事件日志补拉，若事件频率异常需要关注队列上限（256 帧）与重连行为。

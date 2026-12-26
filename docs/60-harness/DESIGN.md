@@ -40,7 +40,7 @@
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │ apps/ui (TS)  Harness 消息 / 工具卡片 / 审批条 / 取消 / token 面板 │
-│        ▲ 事件流(SSE 或 since 游标)         │ 命令(发送/审批/取消)  │
+│        ▲ 事件流(WS 桌面 / SSE 浏览器)      │ 命令(发送/审批/取消)  │
 ├────────┴───────────────────────────────────▼─────────────────────┤
 │ apps/desktop-go/internal/server                                  │
 │   /api/v1/harness/sessions*   (现有)                             │
@@ -94,7 +94,7 @@ Go 包布局（新增，均在 `apps/desktop-go/internal/`）：
 | --- | --- |
 | 会话 | `session.started`、`session.config_updated`、`turn.started`、`turn.completed`、`turn.aborted`、`turn.failed` |
 | 输入 | `user.message`、`input.queued`、`input.consumed` |
-| 模型 | `model.request`（只记摘要：model、消息数、tools、context epoch、估算 token）、`model.delta`（流式文本/工具参数增量，可按配置合并）、`model.response`（usage、finish reason、完整 assistant 消息） |
+| 模型 | `model.request`（只记摘要：model、消息数、tools、context epoch、估算 token）、`model.reasoning.delta`（思考过程流式增量：step/text）、`model.delta`（流式正文/工具参数增量，可按配置合并）、`model.response`（usage、finish reason、完整 assistant 消息与 `reasoning` 思考过程；`toolCalls` 非空表示中间步骤） |
 | 工具 | `tool.call`、`tool.approval_requested`、`tool.approval_resolved`、`tool.result`（含截断/错误标记）、`tool.spilled` |
 | 压缩 | `context.compaction_start`、`context.summary`（摘要文本/被替换区间/保留区间）、`context.compaction_end`、`context.reset`（fresh window）、`context.microcompact`、`context.pruned` |
 | 控制 | `policy.decision`、`todo.updated`、`subagent.started/completed`、`error`、`warning`、`metrics.checkpoint` |
@@ -114,13 +114,14 @@ Go 包布局（新增，均在 `apps/desktop-go/internal/`）：
 | 方法与路径 | 作用 |
 | --- | --- |
 | `POST /api/v1/harness/sessions/run` | body `{sessionId, workspace, text, mode?, model?}`；启动一个 turn；sessionId 可空（自动建）；立即返回 `{ok, sessionId, turnId}` |
-| `GET /api/v1/harness/sessions/events?sessionId=&since=&follow=1` | 拉取 `seq>since` 事件；`follow=1` 时 SSE 推送 |
+| `GET /api/v1/harness/sessions/events?sessionId=&since=&follow=1` | 拉取 `seq>since` 事件；`follow=1` 时 SSE 推送（浏览器模式） |
+| 本地 WS `/api/v1/harness/events/ws`（桌面模式） | token subprotocol + Host/Origin 校验；`subscribe{sessionId,since}` 重放 + 实时推送，重连按 `since` 续传 |
 | `POST /api/v1/harness/sessions/cancel` | `{sessionId, turnId}` 请求取消当前 turn |
 | `POST /api/v1/harness/approvals` | `{sessionId, approvalId, decision: "allowed-once"|"rejected"|"always"}` |
 | `POST /api/v1/harness/sessions/input` | 运行中追加输入 `{sessionId, text, kind: "followup"|"steer"|"inject"}` |
 | `GET /api/v1/harness/sessions/usage?sessionId=` | 用量/压缩/工具统计（也可从 events 派生） |
 
-桌面端绑定同步新增 Service 方法；非流式回退：前端若不能 SSE 则以 `since` 轮询。
+桌面端绑定同步新增 Service 方法；桌面端事件流走本地 loopback WebSocket（ADR-046），浏览器端 SSE 失败时以 `since` 轮询降级。
 
 ## 4. Agent Loop
 
@@ -462,5 +463,5 @@ post-hook(格式化/截断/spill) → 事件 + 结果入历史
 1. Provider 首版协议与 Anthropic 是否同批。
 2. Windows 沙箱实现深度（真实受限 token vs partial + 诚实上报）。
 3. 记忆 selector 阈值/k 与压缩阈值的 eval 校准计划。
-4. SSE vs 轮询（建议服务端同时支持）。
+4. ~~SSE vs 轮询（建议服务端同时支持）~~ → 已定：桌面端本地 loopback WebSocket + 浏览器 SSE，事件日志 `since` 重放兜底（ADR-046）。
 5. Harness 执行默认开关何时从配置开启转为默认可用。
